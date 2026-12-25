@@ -1,0 +1,1024 @@
+/* GraceVoice · John ESV Pronunciation Engine
+ * Three-tier mainland-China-ready speech evaluation:
+ * 1) Microsoft Azure AI Speech Pronunciation Assessment REST API (direct CORS in China, phoneme-level IPA scoring)
+ * 2) Zero-config Browser Web Speech API + Phoneme-aware Needleman-Wunsch alignment & Chinese coaching diagnosis (Edge & iOS Safari direct in China)
+ * 3) 100% Local Web Audio 16kHz WAV recording + acoustic rhythm/pause analysis + A/B playback fallback
+ */
+(function (global) {
+  'use strict';
+
+  const FUNCTION_WORDS = new Set([
+    'a', 'an', 'the', 'and', 'or', 'but', 'nor', 'for', 'so', 'yet',
+    'in', 'on', 'at', 'to', 'of', 'by', 'as', 'up', 'if', 'into', 'from', 'with', 'than',
+    'is', 'am', 'are', 'was', 'were', 'be', 'been', 'being',
+    'has', 'have', 'had', 'do', 'does', 'did', 'will', 'would', 'shall', 'should', 'can', 'could', 'may', 'might',
+    'i', 'me', 'my', 'he', 'him', 'his', 'she', 'her', 'it', 'its', 'we', 'us', 'our', 'you', 'your', 'they', 'them', 'their',
+    'that', 'this', 'who', 'whom', 'whose', 'which'
+  ]);
+
+  const HOMOPHONE_GROUPS = [
+    ['son', 'sun'],
+    ['to', 'too', 'two'],
+    ['for', 'four'],
+    ['one', 'won'],
+    ['know', 'no'],
+    ['knew', 'new'],
+    ['hear', 'here'],
+    ['see', 'sea'],
+    ['made', 'maid'],
+    ['peace', 'piece'],
+    ['way', 'weigh'],
+    ['eye', 'i'],
+    ['our', 'hour'],
+    ['their', 'there', "they're"],
+    ['by', 'buy'],
+    ['right', 'write'],
+    ['die', 'dye'],
+    ['whole', 'hole'],
+    ['not', 'knot'],
+    ['in', 'inn'],
+    ['him', 'hymn'],
+    ['bread', 'bred'],
+    ['meet', 'meat'],
+    ['week', 'weak'],
+    ['through', 'threw'],
+    ['be', 'bee'],
+    ['wait', 'weight'],
+    ['wood', 'would'],
+    ['heal', 'heel'],
+    ['bare', 'bear'],
+    ['so', 'sow', 'sew'],
+    ['some', 'sum'],
+    ['prophet', 'profit'],
+    ['lord', 'laud'],
+    ['sent', 'cent', 'scent'],
+    ['seen', 'scene'],
+    ['night', 'knight'],
+    ['pour', 'poor', 'pore'],
+    ['pray', 'prey'],
+    ['praise', 'prays'],
+    ['plain', 'plane'],
+    ['none', 'nun'],
+    ['great', 'grate'],
+    ['soul', 'sole'],
+    ['reign', 'rain'],
+    ['born', 'borne'],
+    ['holy', 'wholly'],
+    ['higher', 'hire'],
+    ['read', 'red'],
+    ['led', 'lead'],
+    ['past', 'passed'],
+    ['heard', 'herd'],
+    ['sight', 'site'],
+    ['die', 'dye'],
+    ['son', 'sun'],
+    ['god', 'guard'] // only near, wait remove guard from exact homophones!
+  ].map((g) => g.filter((w) => w !== 'guard'));
+
+  const HOMOPHONE_MAP = {};
+  HOMOPHONE_GROUPS.forEach((group, idx) => {
+    group.forEach((w) => { HOMOPHONE_MAP[w] = idx; });
+  });
+
+  const NUMBER_WORDS = {
+    '0': 'zero', '1': 'one', '2': 'two', '3': 'three', '4': 'four', '5': 'five',
+    '6': 'six', '7': 'seven', '8': 'eight', '9': 'nine', '10': 'ten',
+    '11': 'eleven', '12': 'twelve', '13': 'thirteen', '14': 'fourteen', '15': 'fifteen',
+    '16': 'sixteen', '17': 'seventeen', '18': 'eighteen', '19': 'nineteen', '20': 'twenty',
+    '30': 'thirty', '38': 'thirty eight', '40': 'forty', '46': 'forty six',
+    '50': 'fifty', '100': 'hundred', '153': 'one hundred fifty three', '5000': 'five thousand'
+  };
+
+  const CONTRACTIONS = {
+    "i'm": 'i am', "you're": 'you are', "he's": 'he is', "she's": 'she is', "it's": 'it is',
+    "we're": 'we are', "they're": 'they are', "that's": 'that is', "what's": 'what is',
+    "who's": 'who is', "where's": 'where is', "there's": 'there is', "here's": 'here is',
+    "don't": 'do not', "doesn't": 'does not', "didn't": 'did not', "won't": 'will not',
+    "wouldn't": 'would not', "can't": 'cannot', "couldn't": 'could not', "isn't": 'is not',
+    "aren't": 'are not', "wasn't": 'was not', "weren't": 'were not', "hasn't": 'has not',
+    "haven't": 'have not', "hadn't": 'had not', "i've": 'i have', "you've": 'you have',
+    "we've": 'we have', "they've": 'they have', "i'll": 'i will', "you'll": 'you will',
+    "he'll": 'he will', "we'll": 'we will', "they'll": 'they will', "let's": 'let us'
+  };
+
+  const PHONEME_TIPS = {
+    'θ': { cat: 'th_sound', label: 'th 清咬舌音 /θ/', tip: '舌尖轻轻伸到上下门牙之间再送气（不震动声带），切忌读成 /s/。' },
+    'ð': { cat: 'th_sound', label: 'th 浊咬舌音 /ð/', tip: '舌尖轻放上下门牙之间同时声带震动，不要读成 /z/ 或 /d/。' },
+    'r': { cat: 'l_r_mix', label: '美式卷舌音 /r/', tip: '舌尖向后微卷但不碰口腔顶部，双唇微微收圆。' },
+    'ɹ': { cat: 'l_r_mix', label: '美式卷舌音 /r/', tip: '舌尖向后微卷但不碰口腔顶部，双唇微微收圆。' },
+    'l': { cat: 'l_r_mix', label: '舌边音 /l/', tip: '词首 /l/ 舌尖抵住上齿龈清晰滑出；词尾暗 /l/ 舌尖轻抬贴上齿龈，不要吞掉。' },
+    'v': { cat: 'v_w_mix', label: '唇齿浊摩擦音 /v/', tip: '上门牙轻咬下唇内侧并震动声带，不要用双唇读成 /w/。' },
+    'w': { cat: 'v_w_mix', label: '双唇圆音 /w/', tip: '双唇收圆微微前突再滑向后面元音，不要咬唇读成 /v/。' },
+    'æ': { cat: 'vowel_len', label: '梅花大口元音 /æ/', tip: '嘴角向两侧拉开、下巴压低发大口“哎”，不要挤成短 /e/。' },
+    'ɪ': { cat: 'vowel_len', label: '短松元音 /ɪ/', tip: '口型放松、发音短促干脆，不要拉长成 /iː/（如 live ≠ leave, sin ≠ seen）。' },
+    'iː': { cat: 'vowel_len', label: '长紧元音 /iː/', tip: '嘴角微向两侧展开，音长略微饱满（如 sheep, peace, believe）。' },
+    'i': { cat: 'vowel_len', label: '长紧元音 /iː/', tip: '嘴角微向两侧展开，保持清晰延展。' },
+    'ɜː': { cat: 'l_r_mix', label: '卷舌中元音 /ɜːr/', tip: '舌身向后微微抬起卷舌（如 word, world, eternal, thirst）。' },
+    'ɝ': { cat: 'l_r_mix', label: '卷舌中元音 /ɜːr/', tip: '舌身向后微微抬起卷舌，音色浑厚。' },
+    'ŋ': { cat: 'final_cons', label: '后鼻音 /ŋ/', tip: '舌根抬起抵住软腭从鼻腔共鸣，不要读成前鼻音 /n/。' },
+    'ʃ': { cat: 'final_cons', label: '卷舌擦音 /ʃ/', tip: '双唇微向前噘起送气（类似“嘘”），不要读平。' },
+    'tʃ': { cat: 'final_cons', label: '破擦音 /tʃ/', tip: '舌尖抵上齿龈后有力弹出并微噘唇。' },
+    'dʒ': { cat: 'final_cons', label: '浊破擦音 /dʒ/', tip: '类似 /tʃ/ 但要震动声带，且不强烈送气（如 Jesus, John, Jerusalem）。' },
+    'z': { cat: 'final_cons', label: '浊擦音 /z/', tip: '发音位置同 /s/，但声带必须震动（尤其词尾复数/三单 -s）。' },
+    't': { cat: 'final_cons', label: '词尾清爆破音 /t/', tip: '词尾 /t/ 轻轻点收即可，切忌拖出多余的“特/额”元音。' },
+    'd': { cat: 'final_cons', label: '词尾浊爆破音 /d/', tip: '词尾 /d/ 声带微震轻收，不要吞掉也不要重读成“得”。' },
+    'p': { cat: 'final_cons', label: '双唇爆破音 /p/', tip: '词尾轻闭双唇收住（如 wept, sheep），不要加尾音。' },
+    'k': { cat: 'final_cons', label: '软腭爆破音 /k/', tip: '词尾轻收（如 darkness, drink），保持干净利落。' }
+  };
+
+  function cleanWord(str) {
+    return (str || '')
+      .toLowerCase()
+      .replace(/[’‘`]/g, "'")
+      .replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
+  }
+
+  function normalizeForMatch(str) {
+    let w = cleanWord(str);
+    if (NUMBER_WORDS[w]) w = NUMBER_WORDS[w];
+    return w.replace(/'s$/, 's').replace(/[^a-z0-9']/g, '');
+  }
+
+  function lookupLex(word) {
+    const lex = global.JOHN_LEX || {};
+    const k = cleanWord(word);
+    if (!k) return null;
+    if (Object.prototype.hasOwnProperty.call(lex, k)) return lex[k];
+    const noApos = k.replace(/'s$/, '').replace(/'/g, '');
+    if (Object.prototype.hasOwnProperty.call(lex, noApos)) return lex[noApos];
+    const stems = [
+      noApos.replace(/ies$/, 'y'),
+      noApos.replace(/es$/, ''),
+      noApos.replace(/s$/, ''),
+      noApos.replace(/ed$/, ''),
+      noApos.replace(/ed$/, 'e'),
+      noApos.replace(/ing$/, ''),
+      noApos.replace(/ing$/, 'e')
+    ];
+    for (const s of stems) {
+      if (s && Object.prototype.hasOwnProperty.call(lex, s)) return lex[s];
+    }
+    return null;
+  }
+
+  function getIpa(word) {
+    const entry = lookupLex(word);
+    return entry && entry[1] ? entry[1] : '';
+  }
+
+  function getProperEntry(word) {
+    const list = global.JOHN_PROPER || [];
+    const low = cleanWord(word);
+    return list.find((x) => x.word.toLowerCase() === low) || null;
+  }
+
+  function splitSyllablesApprox(word, ipa) {
+    const proper = getProperEntry(word);
+    if (proper && proper.syllables) return proper.syllables;
+    const w = cleanWord(word);
+    if (w.length <= 4) return word;
+    const chunks = w.match(/[^aeiouy]*[aeiouy]+(?:[^aeiouy](?![aeiouy]))?/gi);
+    if (!chunks || chunks.length <= 1) return word;
+    return chunks.join(' · ');
+  }
+
+  function getTrickyInfo(word) {
+    const w = cleanWord(word);
+    const ipa = getIpa(w);
+    const proper = getProperEntry(w);
+    if (proper) {
+      return { isTricky: true, cat: proper.cat === '人物' || proper.cat === '地名' ? 'proper_noun' : 'key_word', tip: proper.tip };
+    }
+    if (/θ|ð/.test(ipa) || (w.includes('th') && w !== 'thomas')) {
+      const voiced = ipa.includes('ð') || /^(the|this|that|these|those|they|them|their|there|though|thus|with|father|mother|brother|other|another|together|worthy)/.test(w);
+      return {
+        isTricky: true,
+        cat: 'th_sound',
+        tip: voiced ? PHONEME_TIPS['ð'].tip : PHONEME_TIPS['θ'].tip
+      };
+    }
+    if (ipa.includes('v') || /^v|v[aeiou]/.test(w)) {
+      return { isTricky: true, cat: 'v_w_mix', tip: PHONEME_TIPS['v'].tip };
+    }
+    if (/wɜːr|wɜr/.test(ipa) || /^(word|world|work|worship|worthy)/.test(w)) {
+      return { isTricky: true, cat: 'l_r_mix', tip: '双唇先收圆发 /w/，紧接卷舌长元音 /ɜːr/；注意区分 word（道）与 world（世界）的词尾。' };
+    }
+    if (/[lr]/.test(w) && /(light|life|live|love|right|glory|grace|bread|blood|flesh|follow|believe|blind)/.test(w)) {
+      return { isTricky: true, cat: 'l_r_mix', tip: '注意清晰区分舌边音 /l/（舌尖抵上齿龈）与卷舌音 /r/（舌尖后卷不触上腭）。' };
+    }
+    if (/(pt|kt|st|ld|nd|nt|ft)$/.test(w) && w.length >= 4) {
+      return { isTricky: true, cat: 'final_cons', tip: '词尾有辅音连缀，轻轻收住即可，避免在末尾多加“额”音，也不要完全吞掉。' };
+    }
+    if (ipa.includes('æ')) {
+      return { isTricky: false, cat: 'vowel_len', tip: PHONEME_TIPS['æ'].tip };
+    }
+    if (ipa.includes('ɪ') && !ipa.includes('iː')) {
+      return { isTricky: false, cat: 'vowel_len', tip: PHONEME_TIPS['ɪ'].tip };
+    }
+    return { isTricky: false, cat: 'general', tip: '注意重音节饱满清晰，非重读音节轻快过渡。' };
+  }
+
+  // Split long ESV verses into natural practice clauses
+  function splitIntoClauses(text) {
+    if (!text) return [];
+    const wordCount = (text.match(/[A-Za-z]+/g) || []).length;
+    if (wordCount <= 16) return [text.trim()];
+    // Split on strong punctuation while keeping punctuation attached
+    const rawParts = text.match(/[^,.;:?!]+[,.;:?!]?[\u201d\u2019"']*/g) || [text];
+    const clauses = [];
+    let buf = '';
+    for (const part of rawParts) {
+      const p = part.trim();
+      if (!p) continue;
+      const cand = buf ? buf + ' ' + p : p;
+      const candWords = (cand.match(/[A-Za-z]+/g) || []).length;
+      if (buf && candWords > 15) {
+        clauses.push(buf.trim());
+        buf = p;
+      } else {
+        buf = cand;
+        if (/[.;:?!][\u201d\u2019"']*$/.test(p) && candWords >= 7) {
+          clauses.push(buf.trim());
+          buf = '';
+        }
+      }
+    }
+    if (buf.trim()) {
+      if (clauses.length && (buf.match(/[A-Za-z]+/g) || []).length <= 3) {
+        clauses[clauses.length - 1] += ' ' + buf.trim();
+      } else {
+        clauses.push(buf.trim());
+      }
+    }
+    return clauses.length > 1 ? clauses : [text.trim()];
+  }
+
+  // Tokenize verse text and attach prosody annotations (stress, linking, pauses, tricky markers)
+  function annotateVerseTokens(text) {
+    if (!text) return [];
+    const rawTokens = text.trim().split(/\s+/).filter(Boolean);
+    const tokens = rawTokens.map((raw, idx) => {
+      const clean = cleanWord(raw);
+      const isWeak = FUNCTION_WORDS.has(clean);
+      const endsPunct = /[,.;:?!][\u201d\u2019"']*$/.test(raw);
+      const tricky = getTrickyInfo(clean);
+      return {
+        index: idx,
+        raw,
+        clean,
+        norm: normalizeForMatch(clean),
+        ipa: getIpa(clean),
+        isWeak,
+        isStress: !isWeak && clean.length >= 2,
+        pauseAfter: endsPunct && idx < rawTokens.length - 1,
+        linkAfter: false,
+        isTricky: tricky.isTricky,
+        trickyCat: tricky.cat,
+        tip: tricky.tip
+      };
+    });
+
+    // Detect natural Consonant-to-Vowel linking (e.g., "made in", "light of", "Word was" excluded; C + V included)
+    for (let i = 0; i < tokens.length - 1; i++) {
+      const a = tokens[i];
+      const b = tokens[i + 1];
+      if (a.pauseAfter || !a.clean || !b.clean) continue;
+      const endsConsonant = /[bcdfghjklmnpqrstvwxz]$/.test(a.clean) && !/(gh|w|y)$/.test(a.clean);
+      const startsVowel = /^[aeiou]/.test(b.clean) && !/^(uni|use|one|once)/.test(b.clean);
+      if (endsConsonant && startsVowel) {
+        a.linkAfter = true;
+      }
+    }
+    return tokens;
+  }
+
+  // Levenshtein distance for strings/phonemes
+  function levenshtein(a, b) {
+    const m = a.length, n = b.length;
+    if (!m) return n;
+    if (!n) return m;
+    const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+    for (let i = 0; i <= m; i++) dp[i][0] = i;
+    for (let j = 0; j <= n; j++) dp[0][j] = j;
+    for (let i = 1; i <= m; i++) {
+      for (let j = 1; j <= n; j++) {
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+        dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      }
+    }
+    return dp[m][n];
+  }
+
+  function stripStress(ipa) {
+    return (ipa || '').replace(/[ˈˌː.\s]/g, '');
+  }
+
+  function wordSimilarity(targetWord, spokenWord) {
+    const t = normalizeForMatch(targetWord);
+    const s = normalizeForMatch(spokenWord);
+    if (!t || !s) return 0;
+    if (t === s) return 1.0;
+    if (HOMOPHONE_MAP[t] !== undefined && HOMOPHONE_MAP[t] === HOMOPHONE_MAP[s]) return 0.99;
+
+    const ipaT = stripStress(getIpa(t));
+    const ipaS = stripStress(getIpa(s));
+    let phonSim = 0;
+    if (ipaT && ipaS) {
+      if (ipaT === ipaS) return 0.98;
+      const d = levenshtein(ipaT, ipaS);
+      phonSim = Math.max(0, 1 - d / Math.max(ipaT.length, ipaS.length));
+    }
+    const charD = levenshtein(t, s);
+    const charSim = Math.max(0, 1 - charD / Math.max(t.length, s.length));
+    return ipaT && ipaS ? (phonSim * 0.65 + charSim * 0.35) : charSim;
+  }
+
+  function diagnoseSubstitution(targetToken, spokenWord) {
+    const t = targetToken.clean;
+    const s = cleanWord(spokenWord);
+    const ipaT = targetToken.ipa || getIpa(t);
+    const ipaS = getIpa(s);
+    const baseTip = getTrickyInfo(t);
+
+    // Specific high-frequency Chinese learner confusion pairs
+    if (t === 'word' && s === 'world') {
+      return {
+        cat: 'l_r_mix',
+        message: `把 ${targetToken.raw} /wɜːrd/ 读成了 world /wɜːrld/：去掉词尾多余的 /l/，卷舌后直接轻点 /d/。`
+      };
+    }
+    if (t === 'world' && s === 'word') {
+      return {
+        cat: 'l_r_mix',
+        message: `把 ${targetToken.raw} /wɜːrld/ 读成了 word：卷舌后舌尖需抬起触上齿龈带出暗音 /l/，再收 /d/。`
+      };
+    }
+    if ((/θ|ð/.test(ipaT) || t.includes('th')) && !s.includes('th')) {
+      return {
+        cat: 'th_sound',
+        message: `${targetToken.raw} /${ipaT || 'θ/ð'}/ 被识别成 "${spokenWord}"：重点检查 th 咬舌音，舌尖须轻放在上下门牙之间，不要读成 s/z/d/t。`
+      };
+    }
+    if ((t.startsWith('l') && s.startsWith('r')) || (t.startsWith('r') && s.startsWith('l'))) {
+      return {
+        cat: 'l_r_mix',
+        message: `${targetToken.raw} 被听成了 "${spokenWord}"：典型的 /l/ 与 /r/ 混淆！发 /l/ 舌尖抵上齿龈，发 /r/ 舌尖向后卷起不碰上腭。`
+      };
+    }
+    if ((t.includes('v') && s.includes('w')) || (t.includes('w') && s.includes('v')) || (t.includes('v') && s.includes('f'))) {
+      return {
+        cat: 'v_w_mix',
+        message: `${targetToken.raw} 被听成了 "${spokenWord}"：注意区分 /v/（上门牙轻咬下唇震动）与 /w/（双唇收圆前突）。`
+      };
+    }
+    if ((ipaT.includes('iː') && ipaS.includes('ɪ')) || (ipaT.includes('ɪ') && ipaS.includes('iː'))) {
+      return {
+        cat: 'vowel_len',
+        message: `${targetToken.raw} /${ipaT}/ 被听成了 "${spokenWord}"：注意长元音 /iː/ 与短元音 /ɪ/ 的口型松紧和时长区别。`
+      };
+    }
+    if (s && t.startsWith(s) && t.length - s.length <= 2) {
+      return {
+        cat: 'final_cons',
+        message: `${targetToken.raw} 词尾辅音偏弱（被听成 "${spokenWord}"）：注意把末尾音素清晰轻收出来，不要吞尾音。`
+      };
+    }
+    return {
+      cat: baseTip.cat === 'general' ? 'substitution' : baseTip.cat,
+      message: `${targetToken.raw}${ipaT ? ' /' + ipaT + '/' : ''} 被听成了 "${spokenWord}"。${baseTip.tip}`
+    };
+  }
+
+  function tokenizeSpokenTranscript(transcript, targetText = '') {
+    const text = (transcript || '').toLowerCase().replace(/[’‘`]/g, "'");
+    const targetLow = (targetText || '').toLowerCase().replace(/[’‘`]/g, "'");
+    const raw = text.replace(/[^a-z0-9'\s]/g, ' ').split(/\s+/).filter(Boolean);
+    const out = [];
+    for (const tok of raw) {
+      if (NUMBER_WORDS[tok]) {
+        out.push(...NUMBER_WORDS[tok].split(' '));
+      } else if (CONTRACTIONS[tok] && !targetLow.includes(tok)) {
+        out.push(...CONTRACTIONS[tok].split(' '));
+      } else {
+        out.push(tok);
+      }
+    }
+    return out;
+  }
+
+  // Phoneme-weighted Needleman-Wunsch alignment for free browser ASR mode
+  function evaluateTranscript({ targetText, transcript, alternatives = [], confidence = 0.9, durationSec = 0, acoustic = null }) {
+    const tokens = annotateVerseTokens(targetText);
+    const spoken = tokenizeSpokenTranscript(transcript, targetText);
+    const altWordSet = new Set();
+    alternatives.forEach((alt) => {
+      tokenizeSpokenTranscript(alt, targetText).forEach((w) => altWordSet.add(normalizeForMatch(w)));
+    });
+
+    const m = tokens.length;
+    const n = spoken.length;
+    const GAP = -0.45;
+    const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+    const bt = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0)); // 1=diag, 2=up(omit), 3=left(ins)
+
+    for (let i = 1; i <= m; i++) { dp[i][0] = i * GAP; bt[i][0] = 2; }
+    for (let j = 1; j <= n; j++) { dp[0][j] = j * GAP; bt[0][j] = 3; }
+
+    for (let i = 1; i <= m; i++) {
+      for (let j = 1; j <= n; j++) {
+        const sim = wordSimilarity(tokens[i - 1].clean, spoken[j - 1]);
+        // Tiny positional bias breaks ties on repeated words (e.g. "God ... God") in favor of contiguous prefix alignment
+        const posBias = -0.0002 * Math.abs((i - 1) - (j - 1));
+        const matchScore = (sim >= 0.95 ? 1.5 : (sim >= 0.5 ? sim * 1.15 - 0.1 : -0.65)) + posBias;
+        const diag = dp[i - 1][j - 1] + matchScore;
+        const up = dp[i - 1][j] + GAP;
+        const left = dp[i][j - 1] + GAP;
+        if (diag >= up && diag >= left) {
+          dp[i][j] = diag; bt[i][j] = 1;
+        } else if (up >= left) {
+          dp[i][j] = up; bt[i][j] = 2;
+        } else {
+          dp[i][j] = left; bt[i][j] = 3;
+        }
+      }
+    }
+
+    // Backtrack
+    const aligned = [];
+    const insertions = [];
+    let i = m, j = n;
+    while (i > 0 || j > 0) {
+      if (i > 0 && j > 0 && bt[i][j] === 1) {
+        aligned.push({ target: tokens[i - 1], spoken: spoken[j - 1] });
+        i--; j--;
+      } else if (i > 0 && (j === 0 || bt[i][j] === 2)) {
+        aligned.push({ target: tokens[i - 1], spoken: null });
+        i--;
+      } else {
+        insertions.push(spoken[j - 1]);
+        j--;
+      }
+    }
+    aligned.reverse();
+    insertions.reverse();
+
+    const confFactor = Math.max(0.75, Math.min(1, confidence || 0.9));
+    const wordResults = [];
+    const feedback = [];
+    const weaknessHits = {};
+
+    const addWeakness = (cat) => {
+      if (!cat || cat === 'general' || cat === 'substitution') return;
+      weaknessHits[cat] = (weaknessHits[cat] || 0) + 1;
+    };
+
+    let accSum = 0;
+    let spokenCount = 0;
+
+    for (const pair of aligned) {
+      const tok = pair.target;
+      const sp = pair.spoken;
+      if (!sp) {
+        // Check if it appeared in alternative hypotheses (soft partial credit)
+        if (altWordSet.has(tok.norm)) {
+          const score = 74;
+          accSum += score;
+          spokenCount++;
+          wordResults.push({
+            index: tok.index,
+            word: tok.raw,
+            clean: tok.clean,
+            ipa: tok.ipa,
+            spoken: tok.clean,
+            score,
+            status: 'warn',
+            errorType: 'Close',
+            tip: `系统在备选结果中听到了 ${tok.raw}，但清晰度偏弱，建议稍微放慢并咬字更清楚。`,
+            phonemes: []
+          });
+          feedback.push({ word: tok.raw, clean: tok.clean, level: 'warn', text: `${tok.raw} 清晰度偏弱（接近正确），可以稍微放慢、把重音读出来。` });
+        } else {
+          wordResults.push({
+            index: tok.index,
+            word: tok.raw,
+            clean: tok.clean,
+            ipa: tok.ipa,
+            spoken: '',
+            score: 0,
+            status: 'omit',
+            errorType: 'Omission',
+            tip: `漏读了 ${tok.raw}${tok.ipa ? ' /' + tok.ipa + '/' : ''}，或因语速过快被吞音。${tok.tip}`,
+            phonemes: []
+          });
+          addWeakness(tok.trickyCat);
+          feedback.push({ word: tok.raw, clean: tok.clean, level: 'err', text: `漏读 ${tok.raw}${tok.ipa ? ' /' + tok.ipa + '/' : ''}：可先点该词慢速跟读一遍。` });
+        }
+        continue;
+      }
+
+      spokenCount++;
+      const sim = wordSimilarity(tok.clean, sp);
+      if (sim >= 0.95) {
+        const score = Math.round(90 + 10 * confFactor);
+        accSum += score;
+        wordResults.push({
+          index: tok.index,
+          word: tok.raw,
+          clean: tok.clean,
+          ipa: tok.ipa,
+          spoken: sp,
+          score,
+          status: 'ok',
+          errorType: 'None',
+          tip: tok.tip,
+          phonemes: []
+        });
+      } else if (sim >= 0.7 || altWordSet.has(tok.norm)) {
+        const score = Math.round(68 + sim * 16);
+        accSum += score;
+        const diag = diagnoseSubstitution(tok, sp);
+        addWeakness(diag.cat);
+        wordResults.push({
+          index: tok.index,
+          word: tok.raw,
+          clean: tok.clean,
+          ipa: tok.ipa,
+          spoken: sp,
+          score,
+          status: 'warn',
+          errorType: 'Mispronunciation',
+          tip: diag.message,
+          phonemes: []
+        });
+        feedback.push({ word: tok.raw, clean: tok.clean, level: 'warn', text: diag.message });
+      } else {
+        const score = Math.round(Math.max(22, sim * 62));
+        accSum += score;
+        const diag = diagnoseSubstitution(tok, sp);
+        addWeakness(diag.cat);
+        wordResults.push({
+          index: tok.index,
+          word: tok.raw,
+          clean: tok.clean,
+          ipa: tok.ipa,
+          spoken: sp,
+          score,
+          status: 'err',
+          errorType: 'Mispronunciation',
+          tip: diag.message,
+          phonemes: []
+        });
+        feedback.push({ word: tok.raw, clean: tok.clean, level: 'err', text: diag.message });
+      }
+    }
+
+    const completeness = m ? Math.round((spokenCount / m) * 100) : 0;
+    const accuracy = m ? Math.round(accSum / m) : 0;
+
+    // Rhythm / WPM score
+    let wpm = 0;
+    let fluency = 82;
+    if (durationSec > 0.6 && spokenCount > 0) {
+      wpm = Math.round((spokenCount / durationSec) * 60);
+      if (wpm >= 95 && wpm <= 165) fluency = 94;
+      else if (wpm >= 70 && wpm <= 195) fluency = 82;
+      else fluency = 68;
+      if (acoustic && acoustic.longPauses >= 2) fluency = Math.max(55, fluency - acoustic.longPauses * 6);
+    } else if (completeness < 60) {
+      fluency = Math.max(45, completeness);
+    }
+
+    const insertionPenalty = Math.min(12, insertions.length * 4);
+    const overall = Math.max(0, Math.min(100, Math.round(accuracy * 0.62 + completeness * 0.23 + fluency * 0.15) - insertionPenalty));
+
+    if (insertions.length > 0) {
+      feedback.push({
+        word: insertions.slice(0, 3).join(' '),
+        clean: '',
+        level: 'warn',
+        text: `检测到多读词（${insertions.slice(0, 4).join(', ')}），注意贴合原文节奏，避免重复起头。`
+      });
+    }
+    if (wpm > 175) {
+      feedback.push({ word: '语速', clean: '', level: 'warn', text: `当前语速约 ${wpm} 词/分，偏快容易吞掉词尾辅音，建议放慢到 110–145 词/分。` });
+    } else if (wpm > 0 && wpm < 65 && m >= 5) {
+      feedback.push({ word: '流畅度', clean: '', level: 'warn', text: `当前语速约 ${wpm} 词/分，略偏慢；可先按上方意群停顿“|”分句熟读再连起来。` });
+    }
+    if (!feedback.length && overall >= 85) {
+      feedback.push({ word: '太棒了', clean: '', level: 'ok', text: '整句咬字清晰、完整度很高！可以试着点「原声对比」微调重音起伏和连读流畅度。' });
+    }
+
+    return {
+      engine: 'browser',
+      engineLabel: '浏览器免费纠音',
+      overall,
+      accuracy,
+      completeness,
+      fluency,
+      prosody: null,
+      wpm,
+      transcript,
+      wordResults,
+      insertions,
+      feedback: feedback.slice(0, 7),
+      weaknessHits
+    };
+  }
+
+  // Encode JS string as UTF-8 Base64 for Azure Pronunciation-Assessment header
+  function toBase64Utf8(str) {
+    const bytes = new TextEncoder().encode(str);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+
+  // Call Microsoft Azure AI Speech Pronunciation Assessment REST API directly from browser
+  async function evaluateWithAzure({ wavBlob, targetText, key, region }) {
+    const cleanRegion = (region || 'eastasia').trim().toLowerCase();
+    const cleanKey = (key || '').trim();
+    if (!cleanKey) throw new Error('未填写 Azure 语音密钥');
+
+    const config = {
+      ReferenceText: targetText,
+      GradingSystem: 'HundredMark',
+      Granularity: 'Phoneme',
+      Dimension: 'Comprehensive',
+      EnableMiscue: true,
+      EnableProsodyAssessment: true,
+      PhonemeAlphabet: 'IPA'
+    };
+
+    const url = `https://${encodeURIComponent(cleanRegion)}.stt.speech.microsoft.com/speech/recognition/conversation/cognitiveservices/v1?language=en-US&format=detailed`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Ocp-Apim-Subscription-Key': cleanKey,
+        'Content-Type': 'audio/wav; codecs=audio/pcm; samplerate=16000',
+        'Accept': 'application/json',
+        'Pronunciation-Assessment': toBase64Utf8(JSON.stringify(config))
+      },
+      body: wavBlob
+    });
+
+    if (res.status === 401 || res.status === 403) {
+      throw new Error('Azure 密钥或区域不正确（401/403），请检查设置。');
+    }
+    if (!res.ok) {
+      throw new Error(`Azure 语音服务返回 HTTP ${res.status}`);
+    }
+
+    const data = await res.json();
+    if (data.RecognitionStatus !== 'Success' || !data.NBest || !data.NBest.length) {
+      throw new Error('未清晰识别到英文语音，请靠近麦克风重试。');
+    }
+
+    const best = data.NBest[0];
+    const pa = best.PronunciationAssessment || {};
+    const azWords = best.Words || [];
+    const tokens = annotateVerseTokens(targetText);
+    const wordResults = [];
+    const feedback = [];
+    const weaknessHits = {};
+    const insertions = [];
+
+    const addWeakness = (cat) => {
+      if (!cat || cat === 'general') return;
+      weaknessHits[cat] = (weaknessHits[cat] || 0) + 1;
+    };
+
+    // Match Azure returned words (skipping Insertions when mapping back to display tokens)
+    const refAzWords = [];
+    for (const aw of azWords) {
+      const errType = (aw.PronunciationAssessment && aw.PronunciationAssessment.ErrorType) || aw.ErrorType || 'None';
+      if (errType === 'Insertion') {
+        insertions.push(aw.Word);
+      } else {
+        refAzWords.push(aw);
+      }
+    }
+
+    tokens.forEach((tok, idx) => {
+      const aw = refAzWords[idx] || null;
+      if (!aw) {
+        wordResults.push({
+          index: tok.index,
+          word: tok.raw,
+          clean: tok.clean,
+          ipa: tok.ipa,
+          spoken: '',
+          score: 0,
+          status: 'omit',
+          errorType: 'Omission',
+          tip: `漏读了 ${tok.raw}。${tok.tip}`,
+          phonemes: []
+        });
+        return;
+      }
+      const wpa = aw.PronunciationAssessment || {};
+      const errType = wpa.ErrorType || aw.ErrorType || 'None';
+      const score = Math.round(wpa.AccuracyScore ?? aw.AccuracyScore ?? 0);
+      const phonemes = (aw.Phonemes || []).map((p) => {
+        const ps = Math.round((p.PronunciationAssessment && p.PronunciationAssessment.AccuracyScore) ?? p.AccuracyScore ?? 0);
+        return { symbol: p.Phoneme || '', score: ps };
+      });
+
+      let status = 'ok';
+      if (errType === 'Omission') status = 'omit';
+      else if (errType === 'Mispronunciation' || score < 62) status = 'err';
+      else if (score < 84) status = 'warn';
+
+      // Build specific phoneme coaching tip
+      const badPhones = phonemes.filter((p) => p.score < 74 && p.symbol);
+      let tip = tok.tip;
+      if (status === 'omit') {
+        tip = `漏读了 ${tok.raw}${tok.ipa ? ' /' + tok.ipa + '/' : ''}，放慢一点重新带出该词。`;
+        addWeakness(tok.trickyCat);
+        feedback.push({ word: tok.raw, clean: tok.clean, level: 'err', text: tip });
+      } else if (status === 'err' || status === 'warn') {
+        if (badPhones.length) {
+          const worst = badPhones.sort((a, b) => a.score - b.score)[0];
+          const pInfo = PHONEME_TIPS[worst.symbol] || PHONEME_TIPS[worst.symbol[0]];
+          if (pInfo) {
+            addWeakness(pInfo.cat);
+            tip = `薄弱音标 /${worst.symbol}/（${worst.score}分）：${pInfo.tip}`;
+          } else {
+            addWeakness(tok.trickyCat);
+            tip = `音标 /${worst.symbol}/ 得分偏低（${worst.score}分），请点击下方慢速听读该词。`;
+          }
+        } else {
+          addWeakness(tok.trickyCat);
+        }
+        feedback.push({
+          word: tok.raw,
+          clean: tok.clean,
+          level: status === 'err' ? 'err' : 'warn',
+          text: `${tok.raw}（${score}分）— ${tip}`
+        });
+      }
+
+      wordResults.push({
+        index: tok.index,
+        word: tok.raw,
+        clean: tok.clean,
+        ipa: tok.ipa,
+        spoken: aw.Word || tok.clean,
+        score,
+        status,
+        errorType: errType,
+        tip,
+        phonemes
+      });
+    });
+
+    const accuracy = Math.round(pa.AccuracyScore ?? best.AccuracyScore ?? 0);
+    const fluency = Math.round(pa.FluencyScore ?? best.FluencyScore ?? 0);
+    const completeness = Math.round(pa.CompletenessScore ?? best.CompletenessScore ?? 0);
+    const prosody = pa.ProsodyScore !== undefined ? Math.round(pa.ProsodyScore) : null;
+    const overall = Math.round(pa.PronScore ?? best.PronScore ?? ((accuracy + fluency + completeness) / 3));
+
+    if (insertions.length) {
+      feedback.push({ word: insertions.join(' '), clean: '', level: 'warn', text: `多读了词：${insertions.join(', ')}` });
+    }
+    if (!feedback.length && overall >= 85) {
+      feedback.push({ word: '非常标准', clean: '', level: 'ok', text: '音素准确度与语调都很棒！可点击任意单词查看每个音标的细项得分。' });
+    }
+
+    return {
+      engine: 'azure',
+      engineLabel: 'Azure 专业音素级',
+      overall,
+      accuracy,
+      completeness,
+      fluency,
+      prosody,
+      wpm: null,
+      transcript: data.DisplayText || best.Display || '',
+      wordResults,
+      insertions,
+      feedback: feedback.slice(0, 8),
+      weaknessHits
+    };
+  }
+
+  // Test Azure key & region with a tiny 0.35s quiet WAV
+  async function testAzureConnection(key, region) {
+    const cleanRegion = (region || 'eastasia').trim().toLowerCase();
+    const cleanKey = (key || '').trim();
+    if (!cleanKey) return { ok: false, message: '请先输入 Azure 语音密钥（Key）' };
+    const silence = new Float32Array(16000 * 0.35);
+    const wav = encodeWav16k(silence, 16000);
+    try {
+      const url = `https://${encodeURIComponent(cleanRegion)}.stt.speech.microsoft.com/speech/recognition/conversation/cognitiveservices/v1?language=en-US&format=detailed`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Ocp-Apim-Subscription-Key': cleanKey,
+          'Content-Type': 'audio/wav; codecs=audio/pcm; samplerate=16000',
+          'Accept': 'application/json'
+        },
+        body: wav
+      });
+      if (res.ok) return { ok: true, message: `连接成功！已直连微软 Azure（${cleanRegion}），现在可以享受音素级专业纠音。` };
+      if (res.status === 401 || res.status === 403) return { ok: false, message: '密钥或区域不匹配（401），请核对 Azure 门户中的 Key 1 与区域代码。' };
+      return { ok: false, message: `服务响应异常（HTTP ${res.status}），请检查区域代码是否正确。` };
+    } catch (err) {
+      return { ok: false, message: '网络连接失败，请检查当前网络状态。' };
+    }
+  }
+
+  // Downsample Float32 PCM to 16kHz 16-bit mono WAV Blob
+  function encodeWav16k(samples, sourceRate) {
+    let data = samples;
+    const targetRate = 16000;
+    if (sourceRate && sourceRate !== targetRate) {
+      const ratio = sourceRate / targetRate;
+      const newLen = Math.max(1, Math.round(samples.length / ratio));
+      data = new Float32Array(newLen);
+      for (let i = 0; i < newLen; i++) {
+        const start = Math.floor(i * ratio);
+        const end = Math.min(samples.length, Math.floor((i + 1) * ratio));
+        let sum = 0;
+        let cnt = 0;
+        for (let k = start; k < end; k++) { sum += samples[k]; cnt++; }
+        data[i] = cnt ? sum / cnt : 0;
+      }
+    }
+    const buffer = new ArrayBuffer(44 + data.length * 2);
+    const view = new DataView(buffer);
+    const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + data.length * 2, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, targetRate, true);
+    view.setUint32(28, targetRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, data.length * 2, true);
+    let offset = 44;
+    for (let i = 0; i < data.length; i++) {
+      const s = Math.max(-1, Math.min(1, data[i]));
+      view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+      offset += 2;
+    }
+    return new Blob([buffer], { type: 'audio/wav' });
+  }
+
+  // Analyze recorded PCM for waveform bars, active speech ratio, volume & pauses
+  function analyzeAcoustic(samples, sampleRate, targetWordCount) {
+    const durationSec = samples.length / sampleRate;
+    const bars = 68;
+    const step = Math.max(1, Math.floor(samples.length / bars));
+    const peaks = [];
+    let peakMax = 0.001;
+    for (let b = 0; b < bars; b++) {
+      let sum = 0;
+      const start = b * step;
+      const end = Math.min(samples.length, start + step);
+      for (let k = start; k < end; k++) sum += samples[k] * samples[k];
+      const rms = Math.sqrt(sum / Math.max(1, end - start));
+      peaks.push(rms);
+      if (rms > peakMax) peakMax = rms;
+    }
+
+    // Frame-based pause detection (50ms frames)
+    const frameSize = Math.max(1, Math.floor(sampleRate * 0.05));
+    let activeFrames = 0;
+    let silenceRun = 0;
+    let longPauses = 0;
+    let started = false;
+    const threshold = Math.max(0.012, peakMax * 0.14);
+    const totalFrames = Math.floor(samples.length / frameSize);
+    for (let f = 0; f < totalFrames; f++) {
+      let sum = 0;
+      const s = f * frameSize;
+      for (let k = s; k < s + frameSize; k++) sum += samples[k] * samples[k];
+      const rms = Math.sqrt(sum / frameSize);
+      if (rms >= threshold) {
+        if (started && silenceRun >= 13) longPauses++; // >= 0.65s pause
+        started = true;
+        silenceRun = 0;
+        activeFrames++;
+      } else if (started) {
+        silenceRun++;
+      }
+    }
+
+    const activeSec = activeFrames * 0.05;
+    const estWpm = activeSec > 0.4 && targetWordCount ? Math.round((targetWordCount / activeSec) * 60) : 0;
+    const normPeaks = peaks.map((p) => Math.min(1, p / Math.max(0.04, peakMax)));
+    return {
+      durationSec,
+      activeSec,
+      longPauses,
+      peakMax,
+      tooQuiet: peakMax < 0.02,
+      estWpm,
+      peaks: normPeaks
+    };
+  }
+
+  // Pure-JS 16kHz WAV Recorder using Web Audio API (100% iOS Safari & Desktop compatible)
+  class WavRecorder {
+    constructor(onLevel) {
+      this.onLevel = onLevel || (() => {});
+      this.stream = null;
+      this.ctx = null;
+      this.source = null;
+      this.processor = null;
+      this.chunks = [];
+      this.sampleRate = 44100;
+      this.active = false;
+      this.startedAt = 0;
+    }
+
+    async start() {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error('当前浏览器不支持麦克风录音，请使用 Safari、Edge 或 Chrome 并通过 HTTPS 访问。');
+      }
+      this.chunks = [];
+      this.stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      });
+      const AC = global.AudioContext || global.webkitAudioContext;
+      this.ctx = new AC();
+      if (this.ctx.state === 'suspended') await this.ctx.resume();
+      this.sampleRate = this.ctx.sampleRate;
+      this.source = this.ctx.createMediaStreamSource(this.stream);
+      this.processor = this.ctx.createScriptProcessor(4096, 1, 1);
+      this.processor.onaudioprocess = (ev) => {
+        if (!this.active) return;
+        const input = ev.inputBuffer.getChannelData(0);
+        const copy = new Float32Array(input.length);
+        copy.set(input);
+        this.chunks.push(copy);
+        let sum = 0;
+        for (let i = 0; i < input.length; i += 4) sum += input[i] * input[i];
+        const rms = Math.sqrt(sum / (input.length / 4));
+        this.onLevel(Math.min(1, rms * 5.2));
+      };
+      // Connect through zero-gain node to avoid mic feedback echo
+      this.muteGain = this.ctx.createGain();
+      this.muteGain.gain.value = 0;
+      this.source.connect(this.processor);
+      this.processor.connect(this.muteGain);
+      this.muteGain.connect(this.ctx.destination);
+      this.active = true;
+      this.startedAt = Date.now();
+    }
+
+    stop(targetWordCount = 0) {
+      this.active = false;
+      const elapsed = (Date.now() - this.startedAt) / 1000;
+      try { if (this.processor) this.processor.disconnect(); } catch {}
+      try { if (this.source) this.source.disconnect(); } catch {}
+      try { if (this.muteGain) this.muteGain.disconnect(); } catch {}
+      try { if (this.stream) this.stream.getTracks().forEach((t) => t.stop()); } catch {}
+      try { if (this.ctx && this.ctx.state !== 'closed') this.ctx.close(); } catch {}
+
+      const totalLen = this.chunks.reduce((acc, c) => acc + c.length, 0);
+      const merged = new Float32Array(totalLen);
+      let off = 0;
+      for (const c of this.chunks) { merged.set(c, off); off += c.length; }
+      const wavBlob = encodeWav16k(merged, this.sampleRate);
+      const acoustic = analyzeAcoustic(merged, this.sampleRate, targetWordCount);
+      return { wavBlob, acoustic, durationSec: elapsed };
+    }
+  }
+
+  function detectEnvironment() {
+    const ua = navigator.userAgent || '';
+    const isIOS = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isEdge = /Edg\//i.test(ua);
+    const isWeChat = /MicroMessenger/i.test(ua);
+    const isSafari = /Safari/i.test(ua) && !/Chrome|CriOS|Edg|FxiOS/i.test(ua);
+    const isChrome = /Chrome|CriOS/i.test(ua) && !isEdge;
+    const hasWebSpeech = Boolean(global.SpeechRecognition || global.webkitSpeechRecognition);
+    const hasMic = Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+    return { isIOS, isEdge, isWeChat, isSafari, isChrome, hasWebSpeech, hasMic };
+  }
+
+  global.GraceSpeech = {
+    FUNCTION_WORDS,
+    PHONEME_TIPS,
+    cleanWord,
+    lookupLex,
+    getIpa,
+    getProperEntry,
+    splitSyllablesApprox,
+    getTrickyInfo,
+    splitIntoClauses,
+    annotateVerseTokens,
+    evaluateTranscript,
+    evaluateWithAzure,
+    testAzureConnection,
+    encodeWav16k,
+    WavRecorder,
+    detectEnvironment
+  };
+})(window);

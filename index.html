@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f5f5ef">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="恩声 ESV">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="description" content="约翰福音 ESV 英语发音纠正与跟读练习网站，支持逐词纠音、音标舌位指导、原声对比与 21 天打卡。">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icon-180.png">
+  <link rel="icon" type="image/png" href="./icon-192.png">
+  <link rel="manifest" href="./app.webmanifest">
+  <title>恩声 · 约翰福音 ESV 英语纠音</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <svg width="36" height="36" viewBox="0 0 40 40" fill="none" aria-hidden="true">
+          <rect width="40" height="40" rx="12" fill="#175e4f"/>
+          <circle cx="20" cy="13" r="6.5" fill="#e6b45a"/>
+          <path d="M8 18Q15 17 20 22Q25 17 32 18V31Q25 30 20 34Q15 30 8 31Z" fill="#f5f5ef"/>
+          <path d="M20 22V33M12 22.5Q16 22.5 18 25M28 22.5Q24 22.5 22 25" stroke="#175e4f" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+        <div>
+          <div class="brand-title">恩声</div>
+          <div class="brand-sub">约翰福音 · ESV 纠音</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button class="icon-pill" id="btnSaved" title="我的收藏经文">★ 收藏 <span id="starCount"></span></button>
+        <button class="icon-pill accent" id="btnSettings" title="语音识别与纠音引擎设置">
+          <span class="dot" id="engineDot"></span>⚙ 引擎
+        </button>
+      </div>
+    </header>
+
+    <!-- Primary Tabs -->
+    <nav class="nav-tabs" role="tablist" aria-label="功能切换">
+      <button role="tab" id="tabPractice" aria-selected="true" data-tab="practice">精读纠音</button>
+      <button role="tab" id="tabPlan" aria-selected="false" data-tab="plan">21天计划</button>
+      <button role="tab" id="tabVocab" aria-selected="false" data-tab="vocab">专词错词 <span class="badge-count" id="mistakeBadge" hidden>0</span></button>
+      <button role="tab" id="tabProgress" aria-selected="false" data-tab="progress">发音报告</button>
+    </nav>
+
+    <!-- ================= VIEW 1: PRACTICE STUDIO ================= -->
+    <section id="viewPractice">
+      <div class="hero">
+        <svg class="hero-art" viewBox="0 0 260 150" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
+          <circle cx="200" cy="44" r="44" fill="#ffe7ad" opacity=".09"/>
+          <circle cx="200" cy="44" r="24" fill="#f2cb80" opacity=".92"/>
+          <path d="M88 92 152 52 192 66 225 46 260 60V150H88Z" fill="#5e9686" opacity=".55"/>
+          <path d="M35 112 126 70 184 94 260 66V150H35Z" fill="#256355" opacity=".72"/>
+          <path d="M0 124Q96 86 188 112L260 88V150H0Z" fill="#14483e"/>
+        </svg>
+        <div class="hero-top">
+          <div>
+            <div class="hero-eyebrow">GOSPEL OF JOHN · ESV</div>
+            <h1>约翰福音跟读纠音</h1>
+          </div>
+          <div class="scope-toggle" role="group" aria-label="经文范围">
+            <button id="scopeCurated" aria-pressed="true">精练篇</button>
+            <button id="scopeAll" aria-pressed="false">全 21 章</button>
+          </div>
+        </div>
+        <div class="hero-selects">
+          <select id="selChapter" aria-label="选择章"></select>
+          <select id="selVerse" aria-label="选择节"></select>
+          <button class="hero-btn" id="btnChapterList">整章</button>
+        </div>
+        <div class="quick-verses" id="quickVerses" aria-label="经典金句快捷入口"></div>
+      </div>
+
+      <!-- ESV Scripture Card -->
+      <article class="card">
+        <div class="card-head">
+          <span class="tag">
+            <span id="verseRefLabel">John 1:1 · ESV</span>
+            <span class="pill-badge" id="verseModeBadge">支持逐词纠音</span>
+          </span>
+          <div class="head-tools">
+            <button class="mini-btn" id="btnProsody" aria-pressed="true" title="显示重音、连读和停顿标注">朗读标注</button>
+            <button class="mini-btn" id="btnHideEn" aria-pressed="false">遮住英文</button>
+            <a id="esvLink" target="_blank" rel="noopener" style="font-size:12.5px;font-weight:600">官网↗</a>
+          </div>
+        </div>
+
+        <!-- Clause Splitter for Long Verses -->
+        <div class="clause-bar" id="clauseBar" hidden></div>
+
+        <!-- Interactive Curated / Custom ESV Text -->
+        <div class="esv-stage" id="esvInteractiveWrap">
+          <div class="esv-words" id="esvWords" lang="en"></div>
+          <div class="legend-row" id="prosodyLegend">
+            <span class="legend-item"><b>加粗</b> 重读</span>
+            <span class="legend-item"><span style="color:var(--gold);font-weight:700">‿</span> 连读</span>
+            <span class="legend-item"><span style="color:#88a69d;font-weight:700">|</span> 意群停顿</span>
+            <span class="legend-item"><span style="display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--gold)"></span> 易错音/专词（点任意词精练）</span>
+          </div>
+        </div>
+
+        <!-- Official ESV Embed Fallback (for verses outside curated 300+ set) -->
+        <div id="esvEmbedWrap" hidden>
+          <div class="esv-iframe-wrap">
+            <iframe class="esv-iframe" id="esvFrame" title="ESV 官方经文窗口" allow="autoplay"></iframe>
+          </div>
+          <div class="import-box">
+            <strong>本节为 ESV 官方窗口展示</strong>（因 Crossway 免费版权限制，内置文本精选了 21 章核心 300+ 节）。你可以直接用下方 <strong>ESV 真人范读 + 录音对比 + 单词点读</strong>；或从上方复制本节英文粘贴到这里，立刻解锁整句逐词纠音：
+            <textarea id="customEsvInput" placeholder="粘贴本节 ESV 英文文本（仅保存在你的浏览器本地）…"></textarea>
+            <div class="import-actions">
+              <button class="mini-btn" id="btnClearCustom" hidden>恢复官方窗口</button>
+              <button class="mini-btn" style="background:var(--brand);color:#fff;border-color:var(--brand)" id="btnSaveCustom">解锁逐词纠音</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Hidden Recall Cover -->
+        <div class="esv-cover" id="esvCover" hidden>看下方中文，试着直接开口背出英文 🎙</div>
+
+        <!-- Inline Word Coach Drawer (opens when tapping any word) -->
+        <div style="padding:0 16px" id="wordCoachSlot">
+          <div class="word-coach" id="wordCoach" hidden>
+            <div class="word-coach-top">
+              <div>
+                <span class="word-coach-term" id="wcTerm" lang="en"></span>
+                <span class="word-coach-ipa" id="wcIpa"></span>
+                <div><span class="word-coach-syl" id="wcSyl"></span></div>
+              </div>
+              <button class="mini-btn" id="wcClose" aria-label="关闭单词卡">✕</button>
+            </div>
+            <p class="word-coach-zh" id="wcZh"></p>
+            <div class="word-coach-tip" id="wcTip"></div>
+            <div class="phoneme-bars" id="wcPhonemes" hidden></div>
+            <div class="word-coach-actions">
+              <button class="btn btn-primary" id="wcPlay">🔊 标准读音</button>
+              <button class="btn" id="wcSlow">🐢 慢速拆解</button>
+              <button class="btn btn-soft" id="wcTest">🎙 单读此词纠音</button>
+              <button class="btn" id="wcAddMistake">＋ 错词本</button>
+            </div>
+            <div class="audio-status" id="wcTestStatus" style="text-align:left;margin-top:6px"></div>
+          </div>
+        </div>
+
+        <!-- Chinese CUV + Native ESV Audio Player -->
+        <div class="zh-block">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <span class="tag">中文 · 和合本参考</span>
+            <button class="mini-btn" id="btnEditCustom" hidden>编辑本节英文</button>
+          </div>
+          <p class="zh-text" id="zhText"></p>
+          <div class="notice-banner" id="verseNotice" hidden></div>
+
+          <div class="player-grid">
+            <button class="btn btn-primary" id="btnPlayEsv">▶ 听 ESV 原声</button>
+            <button class="btn" id="btnSlow" aria-pressed="false">慢速 0.75×</button>
+            <button class="btn" id="btnRepeat3" aria-pressed="false">跟读 3 遍</button>
+          </div>
+          <div class="audio-status" id="audioStatus" role="status">点「听 ESV 原声」先听一遍，再按下方麦克风跟读纠音</div>
+          <div class="sub-links">
+            <button class="text-btn" id="btnPlayContext">连上一节听</button>
+            <button class="text-btn" id="btnSpeakTts">改用设备语音读</button>
+            <a id="esvAudioDirect" target="_blank" rel="noopener" hidden>直开原声 MP3</a>
+          </div>
+        </div>
+      </article>
+
+      <!-- Pronunciation Correction Console Card -->
+      <section class="card card-pad studio-card">
+        <div class="studio-head">
+          <span class="tag" style="font-size:15px;color:var(--brand-dark)">🎙 跟读发音纠正台</span>
+          <button class="engine-chip" id="btnEngineQuick" title="点击切换纠音引擎">
+            <span class="dot" id="studioEngineDot"></span>
+            <span id="studioEngineLabel">检测中…</span>
+          </button>
+        </div>
+
+        <div class="notice-banner" id="envTipBanner" hidden></div>
+
+        <div class="mic-area">
+          <div class="mic-row">
+            <button class="mic-main-btn" id="btnRecord">
+              <span id="micIcon">🎙</span>
+              <span id="micLabel">开始跟读纠音</span>
+            </button>
+            <button class="mic-alt-btn" id="btnRecordLocal" title="仅录下自己的声音用于原声对比（iOS 可避免与语音识别冲突）">🔊 录音对比</button>
+          </div>
+
+          <div class="wave-box" id="waveBox">
+            <canvas id="waveCanvas" width="600" height="58"></canvas>
+          </div>
+
+          <div class="live-transcript" id="liveTranscript" lang="en" hidden></div>
+          <div class="mic-hint" id="micHint">
+            读完本节后再次点击按钮停止；系统将自动标出 <b>绿（标准）/ 黄（待优化）/ 红（需纠正）</b> 并给出舌位指导。
+          </div>
+        </div>
+
+        <!-- Evaluation Result Area -->
+        <div class="eval-panel" id="evalPanel" hidden>
+          <div class="score-summary">
+            <div class="score-ring" id="scoreRing">
+              <div class="score-ring-val" id="scoreOverall">--</div>
+              <div class="score-ring-label" id="scoreGrade">综合评分</div>
+            </div>
+            <div class="metrics-grid">
+              <div class="metric-box"><div class="k">准确度</div><div class="v" id="mAcc">--</div></div>
+              <div class="metric-box"><div class="k">完整度</div><div class="v" id="mComp">--</div></div>
+              <div class="metric-box"><div class="k" id="mFluLabel">流畅 / 语速</div><div class="v" id="mFlu">--</div></div>
+              <div class="metric-box"><div class="k" id="mProLabel">韵律 / 引擎</div><div class="v" id="mPro">--</div></div>
+            </div>
+          </div>
+
+          <!-- A/B Playback Bar -->
+          <div class="ab-bar" id="abBar" hidden>
+            <button class="btn btn-soft" id="btnAbNative">▶ 听 ESV 原声</button>
+            <button class="btn btn-primary" id="btnAbMine">▶ 听我的录音</button>
+            <button class="btn" id="btnAbMineSlow" title="0.75倍速回放自己的录音，更容易听出吞音和错音">0.75×</button>
+          </div>
+
+          <!-- Coaching Feedback -->
+          <div class="coach-feedback" id="coachBox">
+            <h3>
+              <span>💡 逐词纠音建议</span>
+              <button class="mini-btn" id="btnDrillMistakes" hidden>只练本次错词</button>
+            </h3>
+            <ul class="coach-list" id="coachList"></ul>
+          </div>
+
+          <div class="fallback-notice" id="fallbackNotice" hidden></div>
+        </div>
+      </section>
+
+      <!-- Verse Navigation -->
+      <div class="verse-nav">
+        <button class="btn" id="btnPrev">← 上一节</button>
+        <button class="btn" id="btnStar">＋ 收藏复习</button>
+        <button class="btn" id="btnNext">下一节 →</button>
+      </div>
+
+      <!-- Verse Word Chips & Quick Lookup -->
+      <section class="card card-pad">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <span class="tag" style="font-size:15px">📖 本节词汇与查词</span>
+          <button class="mini-btn" id="btnToggleSearch">查单词 ⌕</button>
+        </div>
+        <form class="lookup-form" id="lookupForm" hidden>
+          <input id="lookupInput" placeholder="输入英文单词查音标与发音（如 Nicodemus）" autocomplete="off" autocapitalize="off" lang="en">
+          <button class="btn btn-primary" style="min-height:42px;padding:0 16px" type="submit">查询</button>
+        </form>
+        <div class="word-chips" id="wordChips"></div>
+      </section>
+
+      <!-- Help & ESV Copyright Footer -->
+      <footer>
+        <details>
+          <summary>🇨🇳 中国大陆使用与 iPhone 添加到桌面指南</summary>
+          <p><strong>1. 中国大陆直连纠音方式：</strong></p>
+          <ol>
+            <li><strong>零配置免费纠音</strong>：在 <strong>iPhone Safari</strong> 或 <strong>Windows / Mac Edge 浏览器</strong>打开本网站，点麦克风即可直接语音纠音（Chrome 浏览器默认走谷歌语音，大陆无代理时会提示网络受限，此时建议换 Edge / Safari，或启用下方微软 Azure 免费引擎）。</li>
+            <li><strong>专业音素级纠音（推荐 ⭐）</strong>：点击右上角「⚙ 引擎」，填入微软 Azure 免费语音密钥（每月 <strong>5 小时永久免费</strong>，东亚香港/新加坡节点中国大陆直连），在 <strong>任何浏览器</strong> 都能精确到每个国际音标打分！</li>
+            <li><strong>无语音识别时也能练</strong>：点「🔊 录音对比」可纯本地录下自己的读音，与 ESV 真人原声 1:1 对比并慢速听辨。</li>
+          </ol>
+          <p><strong>2. iPhone 像 App 一样装到桌面：</strong>用 Safari 打开本网址 → 点底部「分享」按钮 → 选择「添加到主屏幕」，即可全屏离线缓存使用，永久不过期。</p>
+        </details>
+        <details>
+          <summary>版权声明与内容来源（ESV® / 和合本）</summary>
+          <p>Scripture quotations are from The ESV® Bible (The Holy Bible, English Standard Version®), © 2001 by Crossway, a publishing ministry of Good News Publishers. Used by permission. All rights reserved.</p>
+          <p>本站内置精练经文精选自《约翰福音》21 章核心段落（约 300 节，严格遵循 Crossway 500 节及单卷不超过 50% 之免费引用指引）；其余经节通过 <a href="https://www.esv.org/resources/esv-crossreference-tool/" target="_blank" rel="noopener">ESV 官方经文窗口</a> 在线展示。真人朗读音频由 <a href="https://www.esv.org/" target="_blank" rel="noopener">ESV.org</a> 提供。</p>
+          <p>中文经文采用简体和合本（神版）作理解对照；基础音标释义参考开源词典 ECDICT，并针对《约翰福音》专有名词与中文母语者常见发音痛点进行了人工校订。</p>
+        </details>
+      </footer>
+    </section>
+
+    <!-- ================= VIEW 2: 21-DAY PLAN ================= -->
+    <section id="viewPlan" hidden>
+      <div class="card card-pad">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <div>
+            <h2 style="margin:0;font-size:19px">📅 21 天《约翰福音》发音打卡计划</h2>
+            <div style="font-size:13.5px;color:var(--ink-muted);margin-top:3px">每天 1 章核心金句（5–8 节），约 6 分钟攻克圣经英语发音与语调</div>
+          </div>
+          <span class="pill-badge" id="planOverallBadge">已完成 0 / 21 天</span>
+        </div>
+      </div>
+      <div class="plan-grid" id="planGrid"></div>
+    </section>
+
+    <!-- ================= VIEW 3: PROPER NOUNS & MISTAKES ================= -->
+    <section id="viewVocab" hidden>
+      <div class="sub-switch">
+        <button id="subMistakes" aria-pressed="true">🔴 我的错词本</button>
+        <button id="subProper" aria-pressed="false">✨ 圣经专词与难词（48词）</button>
+      </div>
+
+      <div id="mistakesPane">
+        <div class="card card-pad" id="mistakesEmpty" hidden style="text-align:center;color:var(--ink-muted)">
+          <p style="margin:6px 0;font-size:16px;font-weight:700;color:var(--ink)">错词本目前是空的</p>
+          <p style="margin:6px 0;font-size:13.5px">在「精读纠音」跟读后，得分偏低或漏读的词会自动收录到这里；你也可以在单词卡上手动点「＋ 错词本」。</p>
+        </div>
+        <div id="mistakesList"></div>
+      </div>
+
+      <div id="properPane" hidden>
+        <div class="filter-pills" id="properFilters"></div>
+        <div id="properList"></div>
+      </div>
+    </section>
+
+    <!-- ================= VIEW 4: PROGRESS & PHONEME ANALYTICS ================= -->
+    <section id="viewProgress" hidden>
+      <div class="stats-grid">
+        <div class="stat-card"><div class="num" id="stVerses">0</div><div class="lbl">已练经文（节）</div></div>
+        <div class="stat-card"><div class="num" id="stAvg">--</div><div class="lbl">平均发音得分</div></div>
+        <div class="stat-card"><div class="num" id="stStreak">0 天</div><div class="lbl">连续练习打卡</div></div>
+        <div class="stat-card"><div class="num" id="stMastered">0</div><div class="lbl">已攻克错词</div></div>
+      </div>
+
+      <section class="card card-pad">
+        <h2 style="margin:0 0 6px;font-size:16.5px">🎯 中式发音薄弱音素分析</h2>
+        <div style="font-size:13px;color:var(--ink-muted);margin-bottom:10px">根据你的历次跟读纠音结果自动统计，帮你集中突破最常扣分的发音点：</div>
+        <div id="weaknessChart"></div>
+      </section>
+
+      <section class="card card-pad">
+        <h2 style="margin:0 0 4px;font-size:16.5px">🗺 约翰福音 21 章练习热力图</h2>
+        <div style="font-size:13px;color:var(--ink-muted)">点击任意章节直接跳转练习</div>
+        <div class="chap-heatmap" id="chapHeatmap"></div>
+      </section>
+
+      <section class="card card-pad">
+        <h2 style="margin:0 0 8px;font-size:16.5px">🗂 本地数据管理</h2>
+        <div style="font-size:13px;color:var(--ink-muted);margin-bottom:10px">所有练习记录、错词本和引擎配置均保存在本机浏览器中，不上传个人隐私。</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn" id="btnExportData" style="min-height:40px;font-size:13.5px">导出学习记录 JSON</button>
+          <button class="btn" id="btnResetData" style="min-height:40px;font-size:13.5px;color:var(--err);border-color:#f2c3bf">清空进度</button>
+        </div>
+      </section>
+    </section>
+  </div>
+
+  <!-- Chapter / Saved Verses Dialog -->
+  <dialog id="listDialog">
+    <div class="dialog-head">
+      <h2 id="listDialogTitle">约翰福音 · 第 1 章</h2>
+      <button class="mini-btn" id="btnCloseList">关闭</button>
+    </div>
+    <div class="dialog-body" id="listDialogBody"></div>
+  </dialog>
+
+  <!-- Engine & Azure Settings Dialog -->
+  <dialog id="settingsDialog">
+    <div class="dialog-head">
+      <h2>⚙ 语音纠音引擎设置</h2>
+      <button class="mini-btn" id="btnCloseSettings">关闭</button>
+    </div>
+    <div class="dialog-body">
+      <div class="field">
+        <label>选择纠音引擎模式</label>
+        <div class="radio-cards">
+          <label class="radio-card">
+            <input type="radio" name="engineMode" value="auto" checked>
+            <div>
+              <strong>智能自动（推荐）</strong>
+              <span>填了 Azure 密钥自动用音素级专业纠音；未填则自动用浏览器免费语音识别（Edge / iPhone Safari 国内直连）。</span>
+            </div>
+          </label>
+          <label class="radio-card">
+            <input type="radio" name="engineMode" value="azure">
+            <div>
+              <strong>微软 Azure AI 专业音素级纠音（中国大陆直连 ⭐）</strong>
+              <span>精确到每个国际音标 IPA 打分 + 准确度/流利度/韵律，支持 Chrome/Safari/Edge 全平台。</span>
+            </div>
+          </label>
+          <label class="radio-card">
+            <input type="radio" name="engineMode" value="browser">
+            <div>
+              <strong>浏览器免费实时纠音（零密钥）</strong>
+              <span>无需注册任何账号，适合 iPhone Safari、Mac Safari、Windows Edge；内置音素级错词诊断。</span>
+            </div>
+          </label>
+          <label class="radio-card">
+            <input type="radio" name="engineMode" value="local">
+            <div>
+              <strong>纯本地录音对比模式（离线可用）</strong>
+              <span>仅本地录音与 ESV 真人原声 A/B 对比，附带语速、停顿与波形分析。</span>
+            </div>
+          </label>
+        </div>
+      </div>
+
+      <hr style="border:0;border-top:1px solid var(--border-soft);margin:14px 0">
+
+      <div class="field">
+        <label for="azureKey">微软 Azure Speech 密钥（可选，仅保存在本机浏览器）</label>
+        <input id="azureKey" type="password" placeholder="粘贴 Azure 语音资源 Key 1…" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="azureRegion">Azure 服务区域（中国大陆推荐东亚香港或东南亚）</label>
+        <select id="azureRegion">
+          <option value="eastasia">eastasia（东亚 · 香港，大陆延迟低 ⭐）</option>
+          <option value="southeastasia">southeastasia（东南亚 · 新加坡）</option>
+          <option value="japaneast">japaneast（日本东部 · 东京）</option>
+          <option value="westus">westus（美国西部）</option>
+          <option value="eastus">eastus（美国东部）</option>
+          <option value="chinanorth2">chinanorth2（世纪互联中国北部 2）</option>
+          <option value="chinaeast2">chinaeast2（世纪互联中国东部 2）</option>
+        </select>
+        <small>微软 Azure Speech 免费层（F0）提供<strong>每月 5 小时永久免费</strong>语音评估，足够个人每天练 10 分钟圣经发音。</small>
+      </div>
+
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+        <button class="btn btn-soft" id="btnTestAzure" type="button" style="min-height:40px;font-size:13.5px">测试 Azure 连通性</button>
+        <button class="btn btn-primary" id="btnSaveSettings" type="button" style="min-height:40px;font-size:13.5px;flex:1">保存设置</button>
+      </div>
+      <div id="azureTestMsg" style="font-size:13px;min-height:20px;margin-bottom:8px"></div>
+
+      <details>
+        <summary>如何免费获取 Azure 语音密钥？（2 分钟教程）</summary>
+        <ol>
+          <li>打开 <strong>portal.azure.com</strong> 并登录微软账号。</li>
+          <li>搜索并创建 <strong>Speech（语音服务）</strong> 资源，区域选 <strong>East Asia（东亚）</strong>，定价层选 <strong>Free F0（免费，每月 5 小时）</strong>。</li>
+          <li>创建完成后进入资源 → 左侧「密钥和终结点（Keys and Endpoint）」→ 复制 <strong>KEY 1</strong> 粘贴到上方即可。</li>
+        </ol>
+      </details>
+
+      <div class="field" style="margin-top:12px">
+        <label for="slowRate">慢速朗读倍率</label>
+        <select id="slowRate">
+          <option value="0.7">0.70×（超慢精听）</option>
+          <option value="0.75" selected>0.75×（推荐跟读）</option>
+          <option value="0.85">0.85×（微慢自然）</option>
+        </select>
+      </div>
+    </div>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="./john-verses.js"></script>
+  <script src="./john-lexicon.js"></script>
+  <script src="./speech-engine.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
