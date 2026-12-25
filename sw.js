@@ -1,13 +1,13 @@
-const CACHE = 'gracevoice-esv-v3';
+const CACHE = 'gracevoice-esv-v4';
 const ASSETS = [
   './',
   './index.html',
-  './styles.css',
-  './speech-engine.js',
-  './app.js',
-  './ai-worker.js',
-  './john-verses.js',
-  './john-lexicon.js',
+  './styles.css?v=4',
+  './speech-engine.js?v=4',
+  './app.js?v=4',
+  './ai-worker.js?v=4',
+  './john-verses.js?v=4',
+  './john-lexicon.js?v=4',
   './app.webmanifest',
   './icon-180.png',
   './icon-192.png',
@@ -34,10 +34,12 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
   if (url.origin !== location.origin) return;
+  // Never intercept or double-cache large WASM / ONNX AI model files (handled by Transformers.js Cache API)
+  if (url.pathname.includes('/lib/') || url.pathname.includes('/models/')) return;
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);
     try {
-      const res = await fetch(event.request);
+      const res = await fetch(event.request, { cache: 'no-cache' });
       if (res.ok && !res.redirected) {
         cache.put(event.request, res.clone()).catch(() => {});
       }

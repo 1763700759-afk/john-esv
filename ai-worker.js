@@ -83,8 +83,13 @@ self.onmessage = async (ev) => {
     try {
       const asr = await ensureModel();
       self.postMessage({ type: 'status', id, text: '本地 AI 正在听辨并分析你的每个单词发音…' });
-      const floatAudio = audio instanceof Float32Array ? audio : new Float32Array(audio);
-      const out = await asr(floatAudio);
+      let floatAudio = audio instanceof Float32Array ? audio : new Float32Array(audio);
+      // Cap at 28s per chunk to stay fast and safe on mobile RAM
+      const MAX_SAMPLES = 16000 * 28;
+      if (floatAudio.length > MAX_SAMPLES) {
+        floatAudio = floatAudio.subarray(0, MAX_SAMPLES);
+      }
+      const out = await asr(floatAudio, { max_new_tokens: 192 });
       const text = (out && out.text ? out.text : '').trim();
       self.postMessage({ type: 'result', id, text });
     } catch (err) {

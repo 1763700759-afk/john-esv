@@ -13,7 +13,7 @@
   <link rel="icon" type="image/png" href="./icon-192.png">
   <link rel="manifest" href="./app.webmanifest">
   <title>恩声 · 约翰福音 ESV 英语纠音</title>
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./styles.css?v=4">
 </head>
 <body>
   <div class="app-shell">
@@ -28,7 +28,7 @@
         </svg>
         <div>
           <div class="brand-title">恩声</div>
-          <div class="brand-sub">约翰福音 · ESV 纠音</div>
+          <div class="brand-sub">约翰福音 · ESV 纠音 v4</div>
         </div>
       </div>
       <div class="topbar-actions">
@@ -211,6 +211,8 @@
 
         <!-- Evaluation Result Area -->
         <div class="eval-panel" id="evalPanel" hidden>
+          <div class="fallback-notice" id="fallbackNotice" hidden style="margin-top:0;margin-bottom:12px"></div>
+
           <div class="score-summary">
             <div class="score-ring" id="scoreRing">
               <div class="score-ring-val" id="scoreOverall">--</div>
@@ -248,8 +250,6 @@
             </h3>
             <ul class="coach-list" id="coachList"></ul>
           </div>
-
-          <div class="fallback-notice" id="fallbackNotice" hidden></div>
         </div>
       </section>
 
@@ -466,9 +466,9 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="./john-verses.js"></script>
-  <script src="./john-lexicon.js"></script>
-  <script src="./speech-engine.js"></script>
-  <script src="./app.js"></script>
+  <script src="./john-verses.js?v=4"></script>
+  <script src="./john-lexicon.js?v=4"></script>
+  <script src="./speech-engine.js?v=4"></script>
+  <script src="./app.js?v=4"></script>
 </body>
 </html>

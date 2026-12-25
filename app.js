@@ -68,6 +68,8 @@
   let cueOsc = null;
   let myAudio = null;
   let myRecordingUrl = null;
+  let lastRecordedPcm16k = null;
+  let lastRecordedAcoustic = null;
   let lastEval = null;
   let lastTokens = [];
   let selectedWordClean = '';
@@ -1195,8 +1197,12 @@
     if (wavResult && wavResult.wavBlob) {
       if (myRecordingUrl) URL.revokeObjectURL(myRecordingUrl);
       myRecordingUrl = URL.createObjectURL(wavResult.wavBlob);
+      lastRecordedPcm16k = wavResult.pcm16k || null;
+      lastRecordedAcoustic = wavResult.acoustic || null;
       drawWaveBars(wavResult.acoustic.peaks, '#175e4f');
     } else {
+      lastRecordedPcm16k = null;
+      lastRecordedAcoustic = null;
       drawIdleWave();
     }
 
@@ -1310,7 +1316,7 @@
 
     $('liveTranscript').hidden = false;
     $('liveTranscript').textContent = warningMsg
-      ? '⚠️ 本次未能完成自动语音识别，已保留你的录音用于与 ESV 原声对比。'
+      ? `⚠️ ${warningMsg}`
       : '✅ 已完成本地录音对比（未启用语音打分；要逐词标错纠音，请点绿色「🎙 开始跟读纠音」）。';
 
     $('coachBoxTitle').textContent = warningMsg ? '🔊 本地录音已保留（未完成自动纠音）' : '🔊 录音对比提示';
@@ -1329,7 +1335,42 @@
     const fb = $('fallbackNotice');
     if (warningMsg) {
       fb.hidden = false;
-      fb.innerHTML = `${warningMsg}<div style="margin-top:8px"><button class="mini-btn" style="background:var(--brand);color:#fff;border-color:var(--brand)" id="btnOpenSettingsFromFb">⚙ 配置免费 Azure 音素级纠音（中国大陆直连）</button></div>`;
+      const peakPct = acoustic ? Math.round((acoustic.peakMax || 0) * 100) : 0;
+      const retryBtn = lastRecordedPcm16k
+        ? '<button class="mini-btn" style="background:var(--brand);color:#fff;border-color:var(--brand)" id="btnRetryLocalAi">🔁 用内置 AI 重试刚才录音</button> '
+        : '';
+      fb.innerHTML = `<strong>诊断信息（v4 · 峰值音量 ${peakPct}%）：</strong>${warningMsg}<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">${retryBtn}<button class="mini-btn" id="btnOpenSettingsFromFb">⚙ 切换纠音引擎 / 配置 Azure</button></div>`;
+      const retry = $('btnRetryLocalAi');
+      if (retry) {
+        retry.onclick = async () => {
+          if (!lastRecordedPcm16k) return;
+          retry.disabled = true;
+          $('liveTranscript').textContent = '⏳ 正在用内置本地 AI 重新识别刚才的录音…';
+          try {
+            const txt = await Speech.LocalAiAsr.transcribe(lastRecordedPcm16k, showAiProgress);
+            showAiProgress(null);
+            if (!txt) {
+              showToast('仍未听出清晰英文，建议靠近麦克风重录一遍');
+              retry.disabled = false;
+              return;
+            }
+            const res = Speech.evaluateTranscript({
+              targetText: getActiveTargetText(),
+              transcript: txt,
+              confidence: 0.92,
+              durationSec: (lastRecordedAcoustic && lastRecordedAcoustic.activeSec) || 3,
+              acoustic: lastRecordedAcoustic
+            });
+            res.engine = 'local_ai';
+            res.engineLabel = '内置本地 AI';
+            renderEvaluationResult(res, lastRecordedAcoustic);
+          } catch (err) {
+            showAiProgress(null);
+            showToast(`重试失败：${err.message}`, 3500);
+            retry.disabled = false;
+          }
+        };
+      }
       const jump = $('btnOpenSettingsFromFb');
       if (jump) jump.onclick = openSettingsDialog;
     } else {

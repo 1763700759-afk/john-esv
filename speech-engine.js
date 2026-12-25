@@ -844,6 +844,72 @@
     return data;
   }
 
+  // Studio-grade audio conditioning for real phone/laptop microphones before ASR:
+  // 1) Remove DC offset + gentle 80Hz high-pass rumble removal
+  // 2) Trim excessive leading/trailing silence (keep 0.2s natural padding)
+  // 3) Peak-normalize quiet microphone speech up to 0.85 (max 18x gain)
+  function preprocessAudioForAsr(pcm16k) {
+    if (!pcm16k || !pcm16k.length) return new Float32Array(0);
+    const n = pcm16k.length;
+    let sum = 0;
+    for (let i = 0; i < n; i++) sum += pcm16k[i];
+    const mean = sum / n;
+
+    // 1st-order high-pass filter (~80 Hz at 16kHz) + DC removal
+    const cleaned = new Float32Array(n);
+    const alpha = 0.969;
+    let prevIn = 0;
+    let prevOut = 0;
+    let peak = 0;
+    for (let i = 0; i < n; i++) {
+      const x = pcm16k[i] - mean;
+      const y = alpha * (prevOut + x - prevIn);
+      prevIn = x;
+      prevOut = y;
+      cleaned[i] = y;
+      const a = Math.abs(y);
+      if (a > peak) peak = a;
+    }
+
+    if (peak < 0.002) return cleaned; // truly dead silent mic
+
+    // Trim excessive leading & trailing dead silence gently (never clip soft word endings)
+    const frame = 400; // 25ms @ 16kHz
+    const thresh = Math.max(0.0015, peak * 0.025);
+    const numFrames = Math.floor(n / frame);
+    let firstFrame = 0;
+    let lastFrame = Math.max(0, numFrames - 1);
+    let foundSpeech = false;
+    for (let f = 0; f < numFrames; f++) {
+      let e = 0;
+      const s = f * frame;
+      for (let k = s; k < s + frame; k++) e += cleaned[k] * cleaned[k];
+      if (Math.sqrt(e / frame) >= thresh) {
+        if (!foundSpeech) { firstFrame = f; foundSpeech = true; }
+        lastFrame = f;
+      }
+    }
+
+    const padLead = 4800;  // 0.30s leading padding
+    const padTrail = 7200; // 0.45s trailing padding so soft final words are never clipped
+    const startIdx = foundSpeech ? Math.max(0, firstFrame * frame - padLead) : 0;
+    const endIdx = foundSpeech ? Math.min(n, (lastFrame + 1) * frame + padTrail) : n;
+    const trimmed = cleaned.subarray(startIdx, endIdx);
+
+    // Normalize peak to 0.85 (capped at 18x so quiet phone mics become crisp without blowing up noise floor)
+    let trimPeak = 0;
+    for (let i = 0; i < trimmed.length; i++) {
+      const a = Math.abs(trimmed[i]);
+      if (a > trimPeak) trimPeak = a;
+    }
+    const gain = trimPeak > 0.003 ? Math.min(18, 0.85 / trimPeak) : 1;
+    const out = new Float32Array(trimmed.length);
+    for (let i = 0; i < trimmed.length; i++) {
+      out[i] = Math.max(-1, Math.min(1, trimmed[i] * gain));
+    }
+    return out;
+  }
+
   // Downsample Float32 PCM to 16kHz 16-bit mono WAV Blob
   function encodeWav16k(samples, sourceRate) {
     const data = resampleTo16k(samples, sourceRate);
@@ -989,8 +1055,9 @@
       const merged = new Float32Array(totalLen);
       let off = 0;
       for (const c of this.chunks) { merged.set(c, off); off += c.length; }
-      const pcm16k = resampleTo16k(merged, this.sampleRate);
-      const wavBlob = encodeWav16k(pcm16k, 16000);
+      const raw16k = resampleTo16k(merged, this.sampleRate);
+      const pcm16k = preprocessAudioForAsr(raw16k);
+      const wavBlob = encodeWav16k(pcm16k.length >= 1600 ? pcm16k : raw16k, 16000);
       const acoustic = analyzeAcoustic(merged, this.sampleRate, targetWordCount);
       return { wavBlob, pcm16k, acoustic, durationSec: elapsed };
     }
@@ -1015,7 +1082,7 @@
       if (typeof Worker === 'undefined') {
         throw new Error('当前浏览器不支持 Web Worker 本地 AI 运行环境');
       }
-      worker = new Worker('./ai-worker.js', { type: 'module' });
+      worker = new Worker('./ai-worker.js?v=4', { type: 'module' });
       worker.onmessage = (ev) => {
         const msg = ev.data || {};
         if (msg.type === 'progress') {
@@ -1123,6 +1190,7 @@
     testAzureConnection,
     encodeWav16k,
     resampleTo16k,
+    preprocessAudioForAsr,
     WavRecorder,
     LocalAiAsr,
     detectEnvironment
