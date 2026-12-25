@@ -1,4 +1,4 @@
-const CACHE = 'gracevoice-esv-v1';
+const CACHE = 'gracevoice-esv-v2';
 const ASSETS = [
   './',
   './index.html',

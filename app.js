@@ -85,6 +85,8 @@
   let recConfidenceCnt = 0;
   let recStartTime = 0;
   let recNetworkFailed = false;
+  let recLastError = '';
+  let recEndResolve = null;
   let waveHistory = new Array(68).fill(0.04);
   let waveAnimId = null;
 
@@ -979,6 +981,8 @@
     recConfidenceSum = 0;
     recConfidenceCnt = 0;
     recNetworkFailed = false;
+    recLastError = '';
+    recEndResolve = null;
     recStartTime = Date.now();
     $('fallbackNotice').hidden = true;
     $('evalPanel').hidden = true;
@@ -1008,22 +1012,10 @@
       return;
     }
 
-    // Browser Web Speech API mode (+ simultaneous WAV recording on non-iOS desktop!)
+    // Browser Web Speech API mode: start SpeechRecognition SYNCHRONOUSLY inside user click gesture first!
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) {
       return startRecording(true);
-    }
-
-    if (!ENV.isIOS && ENV.hasMic) {
-      try {
-        wavRecorder = new Speech.WavRecorder((lvl) => {
-          waveHistory.shift();
-          waveHistory.push(Math.max(0.06, lvl));
-        });
-        await wavRecorder.start();
-      } catch {
-        wavRecorder = null;
-      }
     }
 
     const rec = new SR();
@@ -1056,12 +1048,13 @@
     };
 
     rec.onerror = (ev) => {
+      recLastError = ev.error || '';
       if (ev.error === 'network') {
         recNetworkFailed = true;
         $('liveTranscript').hidden = false;
         $('liveTranscript').textContent = wavRecorder
-          ? '⚠️ 谷歌语音服务在中国大陆无法连通，已自动保持本地录音（读完点停止可与原声对比）'
-          : '⚠️ 当前 Chrome 无法连通谷歌语音服务（大陆网络限制），请换用 Edge / Safari 或配置 Azure 免费引擎';
+          ? '⚠️ 浏览器内置语音服务当前无法连通（网络受限），已自动保持本地录音，读完点停止可与原声对比'
+          : '⚠️ 浏览器内置语音服务无法连通（网络受限），建议点右上角「⚙ 引擎」配置免费微软 Azure 密钥（国内直连）';
       } else if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
         showToast('请允许浏览器使用麦克风权限', 3200);
         stopRecording(true);
@@ -1069,7 +1062,13 @@
     };
 
     rec.onend = () => {
-      // On iOS Safari or continuous timeouts, if user hasn't stopped manually and no network error, keep going cleanly
+      if (recEndResolve) {
+        const fn = recEndResolve;
+        recEndResolve = null;
+        fn();
+        return;
+      }
+      // On continuous timeouts while user is still reading, keep going cleanly
       if (isRecording && !recNetworkFailed && recognition === rec) {
         try { rec.start(); } catch {}
       }
@@ -1082,18 +1081,27 @@
       $('micIcon').textContent = '⏹';
       $('micLabel').textContent = '读完点击评分';
       $('liveTranscript').hidden = false;
-      $('liveTranscript').textContent = '🎙 正在实时识别，请自然大声朗读经文…';
-      startWaveLoop(!wavRecorder);
+      $('liveTranscript').textContent = '🎙 正在实时识别，请自然大声朗读经文（屏幕上会实时出现识别出的英文）…';
+      startWaveLoop(true);
+
+      // On non-iOS desktop, also attach local WAV recorder asynchronously for waveform + A/B playback
+      if (!ENV.isIOS && ENV.hasMic) {
+        const wr = new Speech.WavRecorder((lvl) => {
+          waveHistory.shift();
+          waveHistory.push(Math.max(0.06, lvl));
+        });
+        wr.start().then(() => {
+          if (isRecording && recordMode === 'browser') {
+            wavRecorder = wr;
+            startWaveLoop(false);
+          } else {
+            try { wr.stop(0); } catch {}
+          }
+        }).catch(() => {});
+      }
     } catch (err) {
       showToast('无法启动语音识别，已切换为本地录音对比模式');
-      if (wavRecorder) {
-        recordMode = 'local';
-        isRecording = true;
-        btn.classList.add('recording');
-        $('micIcon').textContent = '⏹';
-        $('micLabel').textContent = '停止并对比原声';
-        startWaveLoop(false);
-      }
+      return startRecording(true);
     }
   }
 
@@ -1113,9 +1121,24 @@
 
     const rec = recognition;
     recognition = null;
+    let recEndPromise = Promise.resolve();
     if (rec) {
-      rec.onend = null;
-      try { rec.stop(); } catch {}
+      if (abortOnly) {
+        rec.onend = null;
+        try { rec.abort(); } catch {}
+      } else {
+        recEndPromise = new Promise((resolve) => {
+          recEndResolve = resolve;
+          setTimeout(() => {
+            if (recEndResolve) {
+              const fn = recEndResolve;
+              recEndResolve = null;
+              fn();
+            }
+          }, 900);
+        });
+        try { rec.stop(); } catch { if (recEndResolve) { recEndResolve(); recEndResolve = null; } }
+      }
     }
 
     let wavResult = null;
@@ -1159,13 +1182,12 @@
     }
 
     if (recordMode === 'browser') {
-      // Wait briefly (220ms) for final speech recognition event to flush
-      await new Promise((r) => setTimeout(r, 240));
+      await recEndPromise;
       const fullSpoken = (recTranscriptFinal + ' ' + recTranscriptInterim).trim();
       if (recNetworkFailed || !fullSpoken) {
         const reason = recNetworkFailed
-          ? '当前浏览器（Chrome）默认语音识别在中国大陆无法连接谷歌服务器。建议：① 直接点下方「听我的录音」与 ESV 原声对比；② 改用 Windows Edge 或 iPhone Safari 即可免费直连纠音；③ 或点右上角「⚙ 引擎」配置微软 Azure 免费密钥（每月 5 小时免费，国内直连支持音素级打分）。'
-          : '未识别到清晰英文语音。请检查麦克风是否开启、靠近麦克风重新朗读，或点下方直接回放刚才的录音检查音量。';
+          ? '浏览器自带的语音识别服务当前无法连通（常见于中国大陆网络访问谷歌/云端语音受限）。建议：① 直接点下方「听我的录音」与 ESV 原声对比；② 用 iPhone Safari 试一下；③ 点下方按钮填入免费的微软 Azure 语音密钥（每月 5 小时永久免费，中国大陆直连，全浏览器支持音素级精准纠音）。'
+          : `未识别到清晰英文语音${recLastError ? '（原因：' + recLastError + '）' : ''}。请确认麦克风已开启并靠近朗读；如果在电脑端始终无法识别，建议点下方按钮配置免费微软 Azure 引擎（国内直连最稳）。`;
         renderLocalAcousticOnly(wavResult ? wavResult.acoustic : null, reason);
         return;
       }
@@ -1189,6 +1211,7 @@
 
   function renderLocalAcousticOnly(acoustic, warningMsg) {
     $('evalPanel').hidden = false;
+    $('resultWordsBox').hidden = true;
     $('abBar').hidden = !myRecordingUrl;
     $('btnDrillMistakes').hidden = true;
 
@@ -1196,21 +1219,29 @@
     ring.style.setProperty('--pct', 100);
     ring.style.setProperty('--ring-color', '#296b5c');
     $('scoreOverall').textContent = '录音';
-    $('scoreGrade').textContent = '对比模式';
+    $('scoreGrade').textContent = '仅对比';
 
+    $('mAccLabel').textContent = '录音总时长';
     $('mAcc').textContent = acoustic ? `${acoustic.durationSec.toFixed(1)} 秒` : '--';
+    $('mCompLabel').textContent = '收音清晰度';
     $('mComp').textContent = acoustic ? (acoustic.tooQuiet ? '音量偏小' : '清晰') : '--';
-    $('mFluLabel').textContent = '估算语速';
-    $('mFlu').textContent = acoustic && acoustic.estWpm ? `${acoustic.estWpm} 词/分` : '--';
+    $('mFluLabel').textContent = '有效发音 / 语速';
+    $('mFlu').textContent = acoustic && acoustic.estWpm ? `${acoustic.activeSec.toFixed(1)}秒 · ~${acoustic.estWpm}词/分` : '--';
     $('mProLabel').textContent = '长停顿次数';
     $('mPro').textContent = acoustic ? `${acoustic.longPauses} 次` : '--';
 
+    $('liveTranscript').hidden = false;
+    $('liveTranscript').textContent = warningMsg
+      ? '⚠️ 本次未能完成自动语音识别，已保留你的录音用于与 ESV 原声对比。'
+      : '✅ 已完成本地录音对比（未启用语音打分；要逐词标错纠音，请点绿色「🎙 开始跟读纠音」）。';
+
+    $('coachBoxTitle').textContent = warningMsg ? '🔊 本地录音已保留（未完成自动纠音）' : '🔊 录音对比提示';
     const list = $('coachList');
     list.replaceChildren();
     const tips = [];
     if (acoustic && acoustic.tooQuiet) tips.push('录音音量偏小，建议靠近麦克风并打开喉咙自信朗读。');
     if (acoustic && acoustic.longPauses >= 2) tips.push(`检测到 ${acoustic.longPauses} 处较长停顿，可以先点上方「分句」把长句拆开练熟。`);
-    tips.push('请点击上方「▶ 听 ESV 原声」和「▶ 听我的录音」交替对比，也可以用「0.75×」慢速听出自己吞掉的尾音。');
+    tips.push('点上方「▶ 听 ESV 原声」和「▶ 听我的录音」交替对比，也可以用「0.75×」慢速听出自己吞掉的尾音。');
     tips.forEach((t) => {
       const li = document.createElement('li');
       li.textContent = t;
@@ -1220,9 +1251,12 @@
     const fb = $('fallbackNotice');
     if (warningMsg) {
       fb.hidden = false;
-      fb.textContent = warningMsg;
+      fb.innerHTML = `${warningMsg}<div style="margin-top:8px"><button class="mini-btn" style="background:var(--brand);color:#fff;border-color:var(--brand)" id="btnOpenSettingsFromFb">⚙ 配置免费 Azure 音素级纠音（中国大陆直连）</button></div>`;
+      const jump = $('btnOpenSettingsFromFb');
+      if (jump) jump.onclick = openSettingsDialog;
     } else {
-      fb.hidden = true;
+      fb.hidden = false;
+      fb.innerHTML = '提示：刚才使用的是<strong>「仅录音自听对比」</strong>，所以不会逐词标错。想要系统自动标出读错的词和舌位指导，请点击上方绿色大按钮 <strong>🎙 开始跟读纠音</strong>。';
     }
   }
 
@@ -1234,7 +1268,7 @@
     $('fallbackNotice').hidden = true;
     $('abBar').hidden = !myRecordingUrl;
     $('liveTranscript').hidden = false;
-    $('liveTranscript').textContent = `识别内容：“${res.transcript || ''}”`;
+    $('liveTranscript').textContent = `识别到你的朗读：“${res.transcript || ''}”`;
 
     const color = res.overall >= 85 ? '#157347' : (res.overall >= 65 ? '#b36b0a' : '#b42318');
     const grade = res.overall >= 90 ? '非常标准' : (res.overall >= 80 ? '优秀' : (res.overall >= 65 ? '继续打磨' : '重点跟练'));
@@ -1244,13 +1278,42 @@
     $('scoreOverall').textContent = String(res.overall);
     $('scoreGrade').textContent = grade;
 
+    $('mAccLabel').textContent = '准确度';
     $('mAcc').textContent = `${res.accuracy} 分`;
+    $('mCompLabel').textContent = '完整度';
     $('mComp').textContent = `${res.completeness}%`;
     $('mFluLabel').textContent = res.wpm ? '流利 / 语速' : '流利度';
     $('mFlu').textContent = res.wpm ? `${res.fluency} (${res.wpm}词/分)` : `${res.fluency} 分`;
     $('mProLabel').textContent = res.prosody !== null ? '韵律语调' : '评估引擎';
     $('mPro').textContent = res.prosody !== null ? `${res.prosody} 分` : res.engineLabel;
 
+    // Render inline word-by-word color-coded correction grid right inside the result card!
+    const rwBox = $('resultWordsBox');
+    const rwGrid = $('resultWordsGrid');
+    rwGrid.replaceChildren();
+    if (res.wordResults && res.wordResults.length) {
+      rwBox.hidden = false;
+      res.wordResults.forEach((w) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `rw-pill ${w.status}`;
+        let sub = `${w.score}分`;
+        if (w.status === 'omit') sub = '漏读';
+        else if (w.status === 'err' && w.spoken && w.spoken !== w.clean) sub = `听成 ${w.spoken}`;
+        else if (w.status === 'warn' && w.spoken && w.spoken !== w.clean) sub = `近似 ${w.spoken}`;
+        else if (w.status === 'ok') sub = '✓';
+        btn.innerHTML = `<span>${w.word}</span><small>${sub}</small>`;
+        btn.onclick = () => {
+          openWordCoach(w.clean || w.word, w);
+          $('wordCoach').scrollIntoView({ behavior: 'smooth', block: 'center' });
+        };
+        rwGrid.appendChild(btn);
+      });
+    } else {
+      rwBox.hidden = true;
+    }
+
+    $('coachBoxTitle').textContent = '💡 逐词纠音建议';
     // Coaching feedback list
     const list = $('coachList');
     list.replaceChildren();

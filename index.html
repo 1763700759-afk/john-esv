@@ -186,7 +186,6 @@
               <span id="micIcon">🎙</span>
               <span id="micLabel">开始跟读纠音</span>
             </button>
-            <button class="mic-alt-btn" id="btnRecordLocal" title="仅录下自己的声音用于原声对比（iOS 可避免与语音识别冲突）">🔊 录音对比</button>
           </div>
 
           <div class="wave-box" id="waveBox">
@@ -195,7 +194,10 @@
 
           <div class="live-transcript" id="liveTranscript" lang="en" hidden></div>
           <div class="mic-hint" id="micHint">
-            读完本节后再次点击按钮停止；系统将自动标出 <b>绿（标准）/ 黄（待优化）/ 红（需纠正）</b> 并给出舌位指导。
+            点上方绿色按钮开始朗读，读完再点一次停止；系统将立即标出 <b>绿（标准）/ 黄（待优化）/ 红（需纠正）</b> 并给出逐词舌位指导。
+          </div>
+          <div style="text-align:center">
+            <button class="text-btn" id="btnRecordLocal" style="font-size:12.5px;color:var(--ink-muted)" title="仅录下自己的声音与原声对比，不触发语音打分">仅录音自听对比（不打分）</button>
           </div>
         </div>
 
@@ -207,11 +209,20 @@
               <div class="score-ring-label" id="scoreGrade">综合评分</div>
             </div>
             <div class="metrics-grid">
-              <div class="metric-box"><div class="k">准确度</div><div class="v" id="mAcc">--</div></div>
-              <div class="metric-box"><div class="k">完整度</div><div class="v" id="mComp">--</div></div>
+              <div class="metric-box"><div class="k" id="mAccLabel">准确度</div><div class="v" id="mAcc">--</div></div>
+              <div class="metric-box"><div class="k" id="mCompLabel">完整度</div><div class="v" id="mComp">--</div></div>
               <div class="metric-box"><div class="k" id="mFluLabel">流畅 / 语速</div><div class="v" id="mFlu">--</div></div>
               <div class="metric-box"><div class="k" id="mProLabel">韵律 / 引擎</div><div class="v" id="mPro">--</div></div>
             </div>
+          </div>
+
+          <!-- Inline Word-by-Word Color-Coded Correction Strip (always visible right here!) -->
+          <div class="result-words-box" id="resultWordsBox" hidden>
+            <div class="result-words-head">
+              <span>🔍 逐词发音标注（点任意红/黄词听读音看舌位）</span>
+              <span class="result-legend"><i class="lg-ok">绿=标准</i> <i class="lg-warn">黄=待优化</i> <i class="lg-err">红=需纠正/漏读</i></span>
+            </div>
+            <div class="result-words-grid" id="resultWordsGrid" lang="en"></div>
           </div>
 
           <!-- A/B Playback Bar -->
@@ -224,7 +235,7 @@
           <!-- Coaching Feedback -->
           <div class="coach-feedback" id="coachBox">
             <h3>
-              <span>💡 逐词纠音建议</span>
+              <span id="coachBoxTitle">💡 逐词纠音建议</span>
               <button class="mini-btn" id="btnDrillMistakes" hidden>只练本次错词</button>
             </h3>
             <ul class="coach-list" id="coachList"></ul>
