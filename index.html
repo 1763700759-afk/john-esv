@@ -192,6 +192,14 @@
             <canvas id="waveCanvas" width="600" height="58"></canvas>
           </div>
 
+          <div class="ai-progress" id="aiProgressWrap" hidden>
+            <div class="ai-progress-top">
+              <span id="aiProgressText">正在加载本地 AI 语音模型…</span>
+              <span id="aiProgressPct">0%</span>
+            </div>
+            <div class="ai-progress-bar"><div id="aiProgressFill" style="width:0%"></div></div>
+          </div>
+
           <div class="live-transcript" id="liveTranscript" lang="en" hidden></div>
           <div class="mic-hint" id="micHint">
             点上方绿色按钮开始朗读，读完再点一次停止；系统将立即标出 <b>绿（标准）/ 黄（待优化）/ 红（需纠正）</b> 并给出逐词舌位指导。
@@ -375,28 +383,35 @@
           <label class="radio-card">
             <input type="radio" name="engineMode" value="auto" checked>
             <div>
-              <strong>智能自动（推荐）</strong>
-              <span>填了 Azure 密钥自动用音素级专业纠音；未填则自动用浏览器免费语音识别（Edge / iPhone Safari 国内直连）。</span>
+              <strong>智能自动（推荐 ⭐）</strong>
+              <span>填了 Azure 密钥自动用音素级专业纠音；否则自动启用本站内置「本地 AI 语音纠音」，中国大陆任意浏览器免翻墙直用！</span>
+            </div>
+          </label>
+          <label class="radio-card">
+            <input type="radio" name="engineMode" value="local_ai">
+            <div>
+              <strong>内置本地 AI 语音纠音（零密钥 · 中国大陆全浏览器可用）</strong>
+              <span>内置 Moonshine-Tiny 英语识别模型，首次使用加载约 30MB 并永久缓存到本机，支持 Chrome / Edge / Safari / 手机离线逐词纠音。</span>
             </div>
           </label>
           <label class="radio-card">
             <input type="radio" name="engineMode" value="azure">
             <div>
-              <strong>微软 Azure AI 专业音素级纠音（中国大陆直连 ⭐）</strong>
-              <span>精确到每个国际音标 IPA 打分 + 准确度/流利度/韵律，支持 Chrome/Safari/Edge 全平台。</span>
+              <strong>微软 Azure AI 专业音素级纠音（中国大陆直连）</strong>
+              <span>精确到每个国际音标 IPA 打分 + 准确度/流利度/韵律，每月 5 小时永久免费。</span>
             </div>
           </label>
           <label class="radio-card">
             <input type="radio" name="engineMode" value="browser">
             <div>
-              <strong>浏览器免费实时纠音（零密钥）</strong>
-              <span>无需注册任何账号，适合 iPhone Safari、Mac Safari、Windows Edge；内置音素级错词诊断。</span>
+              <strong>浏览器自带语音识别（零下载 · 适合 iPhone Safari / Edge）</strong>
+              <span>不下载本地模型，直接调用系统听写（注意：Chrome 在中国大陆常因谷歌受限无法连通）。</span>
             </div>
           </label>
           <label class="radio-card">
             <input type="radio" name="engineMode" value="local">
             <div>
-              <strong>纯本地录音对比模式（离线可用）</strong>
+              <strong>纯本地录音对比模式（仅自听不打分）</strong>
               <span>仅本地录音与 ESV 真人原声 A/B 对比，附带语速、停顿与波形分析。</span>
             </div>
           </label>

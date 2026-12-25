@@ -935,6 +935,38 @@ a {
   display: block;
 }
 
+.ai-progress {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: #edf6f1;
+  border: 1px solid #cde4d7;
+}
+
+.ai-progress-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--brand-dark);
+  margin-bottom: 6px;
+}
+
+.ai-progress-bar {
+  height: 7px;
+  border-radius: 999px;
+  background: #d6e7dd;
+  overflow: hidden;
+}
+
+.ai-progress-bar > div {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #175e4f, #359d7f);
+  transition: width 0.25s ease;
+}
+
 .live-transcript {
   width: 100%;
   padding: 10px 12px;

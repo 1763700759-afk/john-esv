@@ -827,23 +827,27 @@
     }
   }
 
+  function resampleTo16k(samples, sourceRate) {
+    const targetRate = 16000;
+    if (!sourceRate || sourceRate === targetRate) return samples;
+    const ratio = sourceRate / targetRate;
+    const newLen = Math.max(1, Math.round(samples.length / ratio));
+    const data = new Float32Array(newLen);
+    for (let i = 0; i < newLen; i++) {
+      const start = Math.floor(i * ratio);
+      const end = Math.min(samples.length, Math.floor((i + 1) * ratio));
+      let sum = 0;
+      let cnt = 0;
+      for (let k = start; k < end; k++) { sum += samples[k]; cnt++; }
+      data[i] = cnt ? sum / cnt : 0;
+    }
+    return data;
+  }
+
   // Downsample Float32 PCM to 16kHz 16-bit mono WAV Blob
   function encodeWav16k(samples, sourceRate) {
-    let data = samples;
+    const data = resampleTo16k(samples, sourceRate);
     const targetRate = 16000;
-    if (sourceRate && sourceRate !== targetRate) {
-      const ratio = sourceRate / targetRate;
-      const newLen = Math.max(1, Math.round(samples.length / ratio));
-      data = new Float32Array(newLen);
-      for (let i = 0; i < newLen; i++) {
-        const start = Math.floor(i * ratio);
-        const end = Math.min(samples.length, Math.floor((i + 1) * ratio));
-        let sum = 0;
-        let cnt = 0;
-        for (let k = start; k < end; k++) { sum += samples[k]; cnt++; }
-        data[i] = cnt ? sum / cnt : 0;
-      }
-    }
     const buffer = new ArrayBuffer(44 + data.length * 2);
     const view = new DataView(buffer);
     const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
@@ -985,11 +989,111 @@
       const merged = new Float32Array(totalLen);
       let off = 0;
       for (const c of this.chunks) { merged.set(c, off); off += c.length; }
-      const wavBlob = encodeWav16k(merged, this.sampleRate);
+      const pcm16k = resampleTo16k(merged, this.sampleRate);
+      const wavBlob = encodeWav16k(pcm16k, 16000);
       const acoustic = analyzeAcoustic(merged, this.sampleRate, targetWordCount);
-      return { wavBlob, acoustic, durationSec: elapsed };
+      return { wavBlob, pcm16k, acoustic, durationSec: elapsed };
     }
   }
+
+  // Self-hosted Local AI ASR (Moonshine-Tiny ONNX in Web Worker — 100% China-accessible, zero API key!)
+  const LocalAiAsr = (() => {
+    let worker = null;
+    let ready = false;
+    let reqId = 0;
+    const pending = new Map();
+    let progressListeners = new Set();
+
+    function notifyProgress(info) {
+      progressListeners.forEach((fn) => {
+        try { fn(info); } catch {}
+      });
+    }
+
+    function ensureWorker() {
+      if (worker) return worker;
+      if (typeof Worker === 'undefined') {
+        throw new Error('当前浏览器不支持 Web Worker 本地 AI 运行环境');
+      }
+      worker = new Worker('./ai-worker.js', { type: 'module' });
+      worker.onmessage = (ev) => {
+        const msg = ev.data || {};
+        if (msg.type === 'progress') {
+          notifyProgress({ pct: msg.pct, text: msg.text });
+        } else if (msg.type === 'ready') {
+          ready = true;
+          notifyProgress({ pct: 100, text: '本地 AI 语音模型已就绪', ready: true });
+        } else if (msg.type === 'status') {
+          notifyProgress({ pct: 100, text: msg.text, busy: true });
+        } else if (msg.type === 'result') {
+          const item = pending.get(msg.id);
+          if (item) {
+            pending.delete(msg.id);
+            item.resolve(msg.text || '');
+          }
+        } else if (msg.type === 'error') {
+          const err = new Error(msg.message || '本地 AI 识别出错');
+          if (msg.id && pending.has(msg.id)) {
+            const item = pending.get(msg.id);
+            pending.delete(msg.id);
+            item.reject(err);
+          } else {
+            pending.forEach((it) => it.reject(err));
+            pending.clear();
+          }
+        }
+      };
+      worker.onerror = (ev) => {
+        const err = new Error(ev.message || '本地 AI 工作线程加载失败');
+        pending.forEach((it) => it.reject(err));
+        pending.clear();
+        worker = null;
+        ready = false;
+      };
+      return worker;
+    }
+
+    function preload(onProgress) {
+      if (onProgress) progressListeners.add(onProgress);
+      try {
+        const w = ensureWorker();
+        if (!ready) w.postMessage({ type: 'preload', id: ++reqId });
+      } catch {}
+      return () => { if (onProgress) progressListeners.delete(onProgress); };
+    }
+
+    function transcribe(pcm16k, onProgress) {
+      return new Promise((resolve, reject) => {
+        if (onProgress) progressListeners.add(onProgress);
+        try {
+          const w = ensureWorker();
+          const id = ++reqId;
+          pending.set(id, {
+            resolve: (txt) => {
+              if (onProgress) progressListeners.delete(onProgress);
+              resolve(txt);
+            },
+            reject: (err) => {
+              if (onProgress) progressListeners.delete(onProgress);
+              reject(err);
+            }
+          });
+          // Pass a fresh transferable copy so main thread keeps original if needed
+          const copy = new Float32Array(pcm16k);
+          w.postMessage({ type: 'transcribe', id, audio: copy }, [copy.buffer]);
+        } catch (err) {
+          if (onProgress) progressListeners.delete(onProgress);
+          reject(err);
+        }
+      });
+    }
+
+    return {
+      isReady: () => ready,
+      preload,
+      transcribe
+    };
+  })();
 
   function detectEnvironment() {
     const ua = navigator.userAgent || '';
@@ -1018,7 +1122,9 @@
     evaluateWithAzure,
     testAzureConnection,
     encodeWav16k,
+    resampleTo16k,
     WavRecorder,
+    LocalAiAsr,
     detectEnvironment
   };
 })(window);
