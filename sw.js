@@ -1,12 +1,12 @@
-const CACHE = 'gracevoice-esv-v7';
+const CACHE = 'gracevoice-esv-v8';
 const ASSETS = [
   './',
   './index.html',
-  './styles.css?v=7',
-  './speech-engine.js?v=7',
-  './app.js?v=7',
-  './john-verses.js?v=7',
-  './john-lexicon.js?v=7',
+  './styles.css?v=8',
+  './speech-engine.js?v=8',
+  './app.js?v=8',
+  './john-verses.js?v=8',
+  './john-lexicon.js?v=8',
   './app.webmanifest',
   './icon-180.png',
   './icon-192.png',

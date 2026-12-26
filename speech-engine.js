@@ -119,6 +119,70 @@
     return IPA_SPOKEN_NAMES[clean] || IPA_SPOKEN_NAMES[clean[0]] || clean;
   }
 
+  function matchCoachClipKey(tipText, word = '', evalWord = null) {
+    const tip = String(tipText || '');
+    const w = cleanWord(word);
+    if ((evalWord && evalWord.status === 'omit') || /漏读/.test(tip)) return 'omit_tip';
+    if (/多读/.test(tip)) return 'insert_tip';
+    if (/非常标准|发音很棒|太棒了/.test(tip)) return 'great_tip';
+    if (/word/i.test(w) && /world/i.test(tip)) return 'word_world';
+    if (/重音节读得偏平|重音偏/.test(tip)) return 'stress_tip';
+
+    const phoneToClip = (sym) => {
+      const k = String(sym || '').replace(/[\/ˈˌ\s]/g, '');
+      if (k === 'θ') return 'th_clear';
+      if (k === 'ð') return 'th_voiced';
+      if (k === 'ɜːr' || k === 'ɜː' || k === 'ɝ') return 'er_sound';
+      if (k === 'r' || k === 'ɹ') return 'r_sound';
+      if (k === 'l') return 'l_sound';
+      if (k === 'v') return 'v_sound';
+      if (k === 'w') return 'w_sound';
+      if (k === 'æ') return 'ae_sound';
+      if (k === 'ɪ') return 'ih_sound';
+      if (k === 'iː' || k === 'i') return 'iy_sound';
+      if (k === 'ʊ') return 'uh_sound';
+      if (k === 'uː' || k === 'u') return 'uw_sound';
+      if (k === 'ɑː' || k === 'ɔː') return 'aa_ao_sound';
+      if (k === 'ŋ') return 'ng_sound';
+      if (k === 'ʃ') return 'sh_sound';
+      if (k === 'tʃ') return 'ch_sound';
+      if (k === 'dʒ') return 'jh_sound';
+      if (k === 'z') return 'z_sound';
+      if (k === 't' || k === 'd' || k === 'p' || k === 'k') return 'end_plosive';
+      return '';
+    };
+
+    if (evalWord && Array.isArray(evalWord.phonemes) && evalWord.phonemes.length) {
+      const bad = evalWord.phonemes.filter((p) => p.score < 76 && p.symbol).sort((a, b) => a.score - b.score);
+      if (bad.length) {
+        const hit = phoneToClip(bad[0].symbol) || phoneToClip(bad[0].symbol[0]);
+        if (hit) return hit;
+      }
+    }
+
+    if (/咬舌清音|\/θ\//.test(tip)) return 'th_clear';
+    if (/咬舌浊音|\/ð\//.test(tip)) return 'th_voiced';
+    if (/咬舌|th/.test(tip)) return /^(the|this|that|these|those|they|them|their|there|with|father|mother|brother|other|another|together|worthy)/.test(w) ? 'th_voiced' : 'th_clear';
+    if (/\/l\/.*\/r\/|边音.*卷舌/.test(tip)) return 'l_r_mix';
+    if (/咬唇|\/v\//.test(tip)) return 'v_sound';
+    if (/双唇收圆|\/w\//.test(tip)) return 'w_sound';
+    if (/卷舌长|\/ɜː/.test(tip)) return 'er_sound';
+    if (/卷舌|\/r\//.test(tip)) return 'r_sound';
+    if (/舌边音|\/l\//.test(tip)) return 'l_sound';
+    if (/大口|梅花|\/æ\//.test(tip)) return 'ae_sound';
+    if (/短促.*衣|短松|\/ɪ\//.test(tip)) return 'ih_sound';
+    if (/拉长.*衣|长紧|\/iː\//.test(tip)) return 'iy_sound';
+    if (/长短元音|长元音|短元音/.test(tip)) return 'vowel_len_tip';
+    if (/后鼻音|\/ŋ\//.test(tip)) return 'ng_sound';
+    if (/嘘|\/ʃ\//.test(tip)) return 'sh_sound';
+    if (/\/tʃ\//.test(tip)) return 'ch_sound';
+    if (/\/dʒ\//.test(tip)) return 'jh_sound';
+    if (/浊化|\/z\//.test(tip)) return 'z_sound';
+    if (/词尾|尾音|收住|吞音|爆破/.test(tip)) return 'end_plosive';
+    if (/音节|专有名词|重音在/.test(tip) || getProperEntry(w)) return 'proper_noun_tip';
+    return 'general_tip';
+  }
+
   // Convert any written coaching tip containing IPA symbols into natural spoken Chinese for zero-basis learners
   function toSpeakableChinese(rawText, stripLeadingWord = '') {
     if (!rawText) return '';
@@ -1533,6 +1597,7 @@
     FUNCTION_WORDS,
     PHONEME_TIPS,
     getPlainPhonemeName,
+    matchCoachClipKey,
     toSpeakableChinese,
     cleanWord,
     lookupLex,

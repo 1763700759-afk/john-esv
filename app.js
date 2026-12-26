@@ -78,9 +78,14 @@
   let lastEval = null;
   let lastTokens = [];
   let selectedWordClean = '';
+  let selectedEvalWord = null;
   let drillQueue = [];
   let activeCoachBtn = null;
   let coachSpeakTimer = null;
+  let coachAudioEl = null;
+  let coachAudioResolve = null;
+  let coachAudioLoader = null;
+  const SILENT_WAV = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
   // Recording / Recognition state
   let isRecording = false;
@@ -302,6 +307,15 @@
       myAudio.pause();
       myAudio = null;
     }
+    if (coachAudioEl) {
+      coachAudioEl.pause();
+      coachAudioEl.onended = coachAudioEl.onerror = null;
+    }
+    if (coachAudioResolve) {
+      const fn = coachAudioResolve;
+      coachAudioResolve = null;
+      fn();
+    }
     try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch {}
     clearTimeout(coachSpeakTimer);
     if (activeCoachBtn) {
@@ -314,22 +328,41 @@
     $('btnAbMine').textContent = '▶ 听我的录音';
   }
 
-  // ---------- Browser TTS Helpers (English + Bilingual Beginner Coach!) ----------
+  // ---------- Studio Mandarin Chinese Coaching Audio + Offline Local TTS ----------
+  function ensureCoachAudioLoaded() {
+    if (window.COACH_AUDIO) return Promise.resolve(window.COACH_AUDIO);
+    if (coachAudioLoader) return coachAudioLoader;
+    coachAudioLoader = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = './coach-audio.js?v=8';
+      s.async = true;
+      s.onload = () => resolve(window.COACH_AUDIO || {});
+      s.onerror = () => {
+        coachAudioLoader = null;
+        reject(new Error('中文语音包加载失败'));
+      };
+      document.head.appendChild(s);
+    });
+    return coachAudioLoader;
+  }
+
   function pickVoice(langPrefix) {
     try {
       const voices = (window.speechSynthesis && window.speechSynthesis.getVoices()) || [];
+      // Strictly avoid remote Google TTS voices which fail silently in Mainland China!
+      const usable = voices.filter((v) => !/Google/i.test(v.name || ''));
       if (langPrefix === 'zh') {
         return (
-          voices.find((v) => /^zh[-_]CN/i.test(v.lang) && /(Xiaoxiao|Xiaoyi|Tingting|Yaoyao|Huihui|Natural|Neural|Google)/i.test(v.name)) ||
-          voices.find((v) => /^zh[-_]CN/i.test(v.lang)) ||
-          voices.find((v) => /^zh/i.test(v.lang)) ||
+          usable.find((v) => /^zh[-_]CN/i.test(v.lang) && v.localService) ||
+          usable.find((v) => /^zh[-_]CN/i.test(v.lang)) ||
+          usable.find((v) => /^zh/i.test(v.lang)) ||
           null
         );
       }
       return (
-        voices.find((v) => /en[-_]US/i.test(v.lang) && /(Samantha|Aria|Jenny|Guy|Natural|Neural|Google US)/i.test(v.name)) ||
-        voices.find((v) => /en[-_]US/i.test(v.lang)) ||
-        voices.find((v) => /^en/i.test(v.lang)) ||
+        usable.find((v) => /en[-_]US/i.test(v.lang) && v.localService) ||
+        usable.find((v) => /en[-_]US/i.test(v.lang)) ||
+        usable.find((v) => /^en/i.test(v.lang)) ||
         null
       );
     } catch {
@@ -356,58 +389,63 @@
     }
   }
 
-  // Bilingual spoken coaching for zero-basis learners:
-  // Speaks slow English word demo -> plain-Chinese mouth-shape coaching -> normal English word demo!
-  function speakCoachSequence(items, triggerBtn, idleLabel) {
-    const synth = window.speechSynthesis;
-    if (!synth) {
-      showToast('当前浏览器不支持语音朗读功能');
-      return;
-    }
+  function playBase64Mp3(b64, myToken) {
+    return new Promise((resolve) => {
+      if (myToken !== playToken || !b64) { resolve(); return; }
+      if (!coachAudioEl) {
+        coachAudioEl = new Audio();
+        coachAudioEl.preload = 'auto';
+      }
+      const a = coachAudioEl;
+      let finished = false;
+      const done = () => {
+        if (finished) return;
+        finished = true;
+        if (coachAudioResolve === done) coachAudioResolve = null;
+        a.onended = a.onerror = null;
+        resolve();
+      };
+      coachAudioResolve = done;
+      a.onended = done;
+      a.onerror = done;
+      a.src = 'data:audio/mpeg;base64,' + b64;
+      const p = a.play();
+      if (p && p.catch) p.catch(done);
+    });
+  }
+
+  function speakEnglishPromise(word, rate, myToken) {
+    return new Promise((resolve) => {
+      if (myToken !== playToken || !word || !window.speechSynthesis) { resolve(); return; }
+      try {
+        const u = new SpeechSynthesisUtterance(word);
+        u.lang = 'en-US';
+        u.rate = rate;
+        const v = pickVoice('en');
+        if (v) u.voice = v;
+        let done = false;
+        const fin = () => { if (!done) { done = true; resolve(); } };
+        u.onend = fin;
+        u.onerror = fin;
+        setTimeout(fin, 2200);
+        window.speechSynthesis.speak(u);
+      } catch { resolve(); }
+    });
+  }
+
+  // Zero-basis Chinese Voice Coach:
+  // Plays built-in studio Mandarin teacher audio (zh-CN-XiaoxiaoNeural) so it ALWAYS speaks clear Chinese
+  // even on Windows PCs / phones that have NO Chinese OS TTS voice installed!
+  async function speakCoachSequence(items, triggerBtn, idleLabel) {
     const wasSame = activeCoachBtn && activeCoachBtn === triggerBtn;
     stopAllAudio();
     if (wasSame) return;
 
     const myToken = playToken;
-    const utterances = [];
-    const enVoice = pickVoice('en');
-    const zhVoice = pickVoice('zh');
-
-    const pushUtt = (text, isEn, rate) => {
-      const clean = (text || '').trim();
-      if (!clean) return;
-      const u = new SpeechSynthesisUtterance(clean);
-      u.lang = isEn ? 'en-US' : 'zh-CN';
-      u.rate = rate;
-      if (isEn && enVoice) u.voice = enVoice;
-      if (!isEn && zhVoice) u.voice = zhVoice;
-      utterances.push(u);
-    };
-
-    items.forEach((it, idx) => {
-      const word = (it.word || '').trim();
-      const zhTip = Speech.toSpeakableChinese(it.tip || '', word);
-      if (items.length > 1 && word) {
-        pushUtt(`第 ${idx + 1} 个词`, false, 1.0);
-      }
-      if (word && /[A-Za-z]/.test(word)) {
-        pushUtt(word, true, 0.72);
-      }
-      if (zhTip) {
-        pushUtt(zhTip, false, 0.96);
-      }
-      if (word && /[A-Za-z]/.test(word)) {
-        pushUtt('再听一遍标准读音', false, 1.0);
-        pushUtt(word, true, 0.85);
-      }
-    });
-
-    if (!utterances.length) return;
-
     if (triggerBtn) {
       triggerBtn.dataset.idleLabel = idleLabel || triggerBtn.textContent;
       triggerBtn.classList.add('speaking');
-      triggerBtn.textContent = '■ 停止';
+      triggerBtn.textContent = window.COACH_AUDIO ? '■ 停止' : '⏳ 加载语音…';
       activeCoachBtn = triggerBtn;
     }
 
@@ -415,25 +453,72 @@
       if (myToken !== playToken) return;
       if (activeCoachBtn === triggerBtn && triggerBtn) {
         triggerBtn.classList.remove('speaking');
-        triggerBtn.textContent = triggerBtn.dataset.idleLabel || idleLabel || '🔊 听讲解';
+        triggerBtn.textContent = triggerBtn.dataset.idleLabel || idleLabel || '🔊 听中文指导';
         activeCoachBtn = null;
       }
     };
 
-    const lastU = utterances[utterances.length - 1];
-    lastU.onend = cleanup;
-    lastU.onerror = cleanup;
-
-    const runQueue = () => {
+    let clips = window.COACH_AUDIO || null;
+    if (!clips) {
+      // Unlock single reusable audio element synchronously inside click gesture for iOS Safari
+      if (!coachAudioEl) {
+        coachAudioEl = new Audio();
+        coachAudioEl.preload = 'auto';
+      }
+      try {
+        coachAudioEl.src = SILENT_WAV;
+        const u = coachAudioEl.play();
+        if (u && u.catch) u.catch(() => {});
+      } catch {}
+      try {
+        clips = await ensureCoachAudioLoaded();
+      } catch {
+        clips = null;
+      }
       if (myToken !== playToken) return;
-      utterances.forEach((u) => synth.speak(u));
-    };
+    }
 
-    // iOS Safari requires synchronous speak() inside tap gesture; Chrome desktop benefits from a tiny post-cancel delay
-    if (ENV.isIOS || ENV.isSafari) {
-      runQueue();
+    if (triggerBtn) triggerBtn.textContent = '■ 停止';
+
+    // Prefer studio Mandarin audio clips (100% reliable on ALL devices!).
+    // If local OS also has an offline Chinese voice AND user wants exact text fallback when clips fail, fall back cleanly.
+    if (clips && Object.keys(clips).length) {
+      const seenClips = new Set();
+      for (let i = 0; i < items.length; i++) {
+        if (myToken !== playToken) return;
+        const it = items[i];
+        const clipKey = Speech.matchCoachClipKey(it.tip || '', it.word || '', it.evalWord || null);
+        // When reading multiple tips, skip duplicate identical generic clip unless it's a different word
+        if (items.length > 1 && seenClips.has(clipKey) && !it.word) continue;
+        seenClips.add(clipKey);
+
+        const b64 = clips[clipKey] || clips.general_tip;
+        // 1) Play crystal-clear Mandarin Chinese mouth/tongue coaching FIRST!
+        await playBase64Mp3(b64, myToken);
+        if (myToken !== playToken) return;
+        // 2) Then gently demonstrate the English word once at slow speed so the learner hears the target sound!
+        if (it.word && /[A-Za-z]/.test(it.word)) {
+          await speakEnglishPromise(it.word, 0.76, myToken);
+        }
+      }
+      cleanup();
+      return;
+    }
+
+    // Fallback if coach-audio.js failed to load: use local OS Chinese voice if available
+    const zhVoice = pickVoice('zh');
+    if (zhVoice && window.speechSynthesis) {
+      const allZh = items.map((it) => Speech.toSpeakableChinese(it.tip || '', it.word || '')).filter(Boolean).join('。');
+      const u = new SpeechSynthesisUtterance(allZh);
+      u.lang = 'zh-CN';
+      u.rate = 0.95;
+      u.voice = zhVoice;
+      u.onend = cleanup;
+      u.onerror = cleanup;
+      window.speechSynthesis.speak(u);
     } else {
-      coachSpeakTimer = setTimeout(runQueue, 45);
+      showToast('中文语音包加载受阻，请刷新后重试');
+      cleanup();
     }
   }
 
@@ -825,6 +910,7 @@
     const clean = Speech.cleanWord(word);
     if (!clean) return;
     selectedWordClean = clean;
+    selectedEvalWord = evalWordResult || null;
     if (getActiveTargetText()) renderEsvWords(lastEval);
 
     const entry = Speech.lookupLex(clean);
@@ -1427,7 +1513,7 @@
     if (warningMsg) {
       fb.hidden = false;
       const peakPct = acoustic ? Math.round((acoustic.peakMax || 0) * 100) : 0;
-      fb.innerHTML = `<strong>诊断信息（v5 · 峰值音量 ${peakPct}%）：</strong>${warningMsg}<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap"><button class="mini-btn" style="background:var(--brand);color:#fff;border-color:var(--brand)" id="btnOpenSettingsFromFb">⚙ 接入腾讯云智聆 SOE / 切换引擎</button></div>`;
+      fb.innerHTML = `<strong>诊断信息（v8 · 峰值音量 ${peakPct}%）：</strong>${warningMsg}<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap"><button class="mini-btn" style="background:var(--brand);color:#fff;border-color:var(--brand)" id="btnOpenSettingsFromFb">⚙ 接入腾讯云智聆 SOE / 切换引擎</button></div>`;
       const jump = $('btnOpenSettingsFromFb');
       if (jump) jump.onclick = openSettingsDialog;
     } else {
@@ -1502,24 +1588,25 @@
     speakAllBtn.onclick = () => {
       const seq = res.feedback.map((item) => ({
         word: item.clean ? item.word : '',
-        tip: item.text
+        tip: item.text,
+        evalWord: item.clean ? res.wordResults.find((w) => w.clean === item.clean) : null
       }));
       speakCoachSequence(seq, speakAllBtn, '🔊 朗读全部建议');
     };
 
-    // Coaching feedback list — each item has its own spoken teacher voice button!
+    // Coaching feedback list — each item has its own spoken Mandarin teacher voice button!
     const list = $('coachList');
     list.replaceChildren();
     res.feedback.forEach((item) => {
       const li = document.createElement('li');
       const body = document.createElement('div');
       body.className = 'coach-item-body';
+      const matchWord = item.clean ? res.wordResults.find((w) => w.clean === item.clean) : null;
       if (item.clean) {
         const badge = document.createElement('span');
         badge.className = item.level === 'err' ? 'bad-word' : 'warn-word';
         badge.textContent = item.word;
         badge.title = '点击精练这个词';
-        const matchWord = res.wordResults.find((w) => w.clean === item.clean);
         badge.onclick = () => openWordCoach(item.clean, matchWord || null);
         body.appendChild(badge);
       }
@@ -1529,10 +1616,10 @@
       const spBtn = document.createElement('button');
       spBtn.type = 'button';
       spBtn.className = 'speak-tip-btn';
-      spBtn.textContent = '🔊 听指导';
-      spBtn.title = '示范这个词并用中文语音读出纠正建议';
+      spBtn.textContent = '🔊 听中文指导';
+      spBtn.title = '用普通话真人女声朗读这条发音指导';
       spBtn.onclick = () => {
-        speakCoachSequence([{ word: item.clean ? item.word : '', tip: item.text }], spBtn, '🔊 听指导');
+        speakCoachSequence([{ word: item.clean ? item.word : '', tip: item.text, evalWord: matchWord }], spBtn, '🔊 听中文指导');
       };
       li.appendChild(spBtn);
       list.appendChild(li);
@@ -2051,7 +2138,7 @@
     $('wcPlay').onclick = () => speakEnglish($('wcTerm').textContent, 0.88);
     $('wcSlow').onclick = () => speakEnglish($('wcTerm').textContent, 0.6);
     $('wcSpeakTip').onclick = () => {
-      speakCoachSequence([{ word: $('wcTerm').textContent, tip: $('wcTip').textContent }], $('wcSpeakTip'), '🔊 听讲解');
+      speakCoachSequence([{ word: $('wcTerm').textContent, tip: $('wcTip').textContent, evalWord: selectedEvalWord }], $('wcSpeakTip'), '🔊 听讲解');
     };
     $('wcTest').onclick = () => runSingleWordCheck($('wcTerm').textContent, $('wcTestStatus'));
     $('wcAddMistake').onclick = () => {
