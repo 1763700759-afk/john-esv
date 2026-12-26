@@ -801,6 +801,227 @@
     };
   }
 
+  // Map Tencent Cloud SOE (ARPAbet / KK / CMU-style) phoneme symbols to standard IPA
+  const SOE_TO_IPA = {
+    'aa': 'ɑː', 'ae': 'æ', 'ah': 'ʌ', 'ao': 'ɔː', 'aw': 'aʊ', 'ax': 'ə', 'ay': 'aɪ',
+    'b': 'b', 'ch': 'tʃ', 'd': 'd', 'dh': 'ð', 'eh': 'e', 'er': 'ɜːr', 'ey': 'eɪ',
+    'f': 'f', 'g': 'ɡ', 'hh': 'h', 'ih': 'ɪ', 'iy': 'iː', 'jh': 'dʒ', 'k': 'k',
+    'l': 'l', 'm': 'm', 'n': 'n', 'ng': 'ŋ', 'ow': 'oʊ', 'oy': 'ɔɪ', 'p': 'p',
+    'r': 'r', 's': 's', 'sh': 'ʃ', 't': 't', 'th': 'θ', 'uh': 'ʊ', 'uw': 'uː',
+    'v': 'v', 'w': 'w', 'y': 'j', 'z': 'z', 'zh': 'ʒ'
+  };
+
+  function mapSoePhoneToIpa(rawPhone) {
+    const raw = (rawPhone || '').trim();
+    if (!raw) return '';
+    const key = raw.toLowerCase().replace(/[0-9]/g, '');
+    return SOE_TO_IPA[key] || raw;
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const res = String(reader.result || '');
+        const idx = res.indexOf(',');
+        resolve(idx >= 0 ? res.slice(idx + 1) : res);
+      };
+      reader.onerror = () => reject(new Error('音频编码失败'));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  // Call Tencent Cloud SOE (智聆口语评测) via user's Mainland-China SCF Function URL proxy
+  async function evaluateWithTencentSoe({ wavBlob, targetText, proxyUrl, accessCode = '', singleWord = false }) {
+    const url = (proxyUrl || '').trim();
+    if (!url) throw new Error('尚未配置腾讯云智聆（SOE）云函数地址');
+    const audioBase64 = await blobToBase64(wavBlob);
+    const headers = { 'Content-Type': 'application/json' };
+    if (accessCode && accessCode.trim()) headers['X-Access-Code'] = accessCode.trim();
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        refText: targetText,
+        audioBase64,
+        singleWord: Boolean(singleWord),
+        accessCode: (accessCode || '').trim()
+      })
+    });
+
+    let payload = null;
+    try { payload = await res.json(); } catch {}
+    if (!res.ok || !payload || !payload.ok) {
+      throw new Error((payload && payload.error) || `腾讯云评测代理返回 HTTP ${res.status}`);
+    }
+
+    return parseTencentSoeResponse(payload.soe || {}, targetText);
+  }
+
+  function parseTencentSoeResponse(soe, targetText) {
+    const tokens = annotateVerseTokens(targetText);
+    const soeWords = Array.isArray(soe.Words) ? soe.Words : [];
+    const wordResults = [];
+    const feedback = [];
+    const weaknessHits = {};
+    const insertions = [];
+
+    const addWeakness = (cat) => {
+      if (!cat || cat === 'general') return;
+      weaknessHits[cat] = (weaknessHits[cat] || 0) + 1;
+    };
+
+    // MatchTag: 0=match, 1=insertion, 2=omission, 3=mispronunciation, 4=not in dict
+    const refSoeWords = [];
+    for (const sw of soeWords) {
+      if (sw.MatchTag === 1) {
+        if (sw.Word) insertions.push(sw.Word);
+      } else {
+        refSoeWords.push(sw);
+      }
+    }
+
+    let accAccum = 0;
+    let validCnt = 0;
+
+    tokens.forEach((tok, idx) => {
+      const sw = refSoeWords[idx] || null;
+      if (!sw || sw.MatchTag === 2) {
+        wordResults.push({
+          index: tok.index,
+          word: tok.raw,
+          clean: tok.clean,
+          ipa: tok.ipa,
+          spoken: '',
+          score: 0,
+          status: 'omit',
+          errorType: 'Omission',
+          tip: `漏读了 ${tok.raw}${tok.ipa ? ' /' + tok.ipa + '/' : ''}，试着放慢节奏清晰带出。${tok.tip}`,
+          phonemes: []
+        });
+        addWeakness(tok.trickyCat);
+        feedback.push({ word: tok.raw, clean: tok.clean, level: 'err', text: `漏读 ${tok.raw}${tok.ipa ? ' /' + tok.ipa + '/' : ''}：可点击该词慢速跟读。` });
+        return;
+      }
+
+      const rawScore = typeof sw.PronAccuracy === 'number' && sw.PronAccuracy >= 0 ? sw.PronAccuracy : 0;
+      const score = Math.max(0, Math.min(100, Math.round(rawScore)));
+      accAccum += score;
+      validCnt++;
+
+      const phoneInfos = Array.isArray(sw.PhoneInfos) ? sw.PhoneInfos : [];
+      const phonemes = phoneInfos
+        .filter((p) => p && p.Phone && p.Phone !== 'sil')
+        .map((p) => ({
+          symbol: mapSoePhoneToIpa(p.Phone),
+          score: typeof p.PronAccuracy === 'number' && p.PronAccuracy >= 0 ? Math.round(p.PronAccuracy) : 0,
+          stressMissed: Boolean(p.Stress && !p.DetectedStress)
+        }));
+
+      const stressMissed = phonemes.some((p) => p.stressMissed);
+      let status = 'ok';
+      if (sw.MatchTag === 3 || score < 62) status = 'err';
+      else if (score < 82) status = 'warn';
+
+      const badPhones = phonemes.filter((p) => p.score < 72 && p.symbol);
+      let tip = tok.tip;
+      if (status === 'err' || status === 'warn') {
+        if (badPhones.length) {
+          const worst = badPhones.slice().sort((a, b) => a.score - b.score)[0];
+          const pInfo = PHONEME_TIPS[worst.symbol] || PHONEME_TIPS[worst.symbol[0]];
+          if (pInfo) {
+            addWeakness(pInfo.cat);
+            tip = `薄弱音标 /${worst.symbol}/（${worst.score}分）：${pInfo.tip}`;
+          } else {
+            addWeakness(tok.trickyCat);
+            tip = `音标 /${worst.symbol}/ 得分偏低（${worst.score}分），${tok.tip}`;
+          }
+        } else if (stressMissed) {
+          addWeakness('proper_noun');
+          tip = `重音节读得偏平，注意把重音拍读得更饱满响亮。${tok.tip}`;
+        } else {
+          addWeakness(tok.trickyCat);
+        }
+        feedback.push({
+          word: tok.raw,
+          clean: tok.clean,
+          level: status === 'err' ? 'err' : 'warn',
+          text: `${tok.raw}（${score}分）— ${tip}`
+        });
+      }
+
+      wordResults.push({
+        index: tok.index,
+        word: tok.raw,
+        clean: tok.clean,
+        ipa: tok.ipa,
+        spoken: sw.Word || tok.clean,
+        score,
+        status,
+        errorType: sw.MatchTag === 3 ? 'Mispronunciation' : 'None',
+        stressMissed,
+        tip,
+        phonemes
+      });
+    });
+
+    const overall = typeof soe.SuggestedScore === 'number' && soe.SuggestedScore >= 0
+      ? Math.round(soe.SuggestedScore)
+      : (validCnt ? Math.round(accAccum / validCnt) : 0);
+    const accuracy = typeof soe.PronAccuracy === 'number' && soe.PronAccuracy >= 0
+      ? Math.round(soe.PronAccuracy)
+      : (validCnt ? Math.round(accAccum / validCnt) : 0);
+    // Tencent SOE PronFluency & PronCompletion are [0, 1] floats (or -1 in word mode)
+    const fluency = typeof soe.PronFluency === 'number' && soe.PronFluency >= 0
+      ? Math.round(soe.PronFluency <= 1 ? soe.PronFluency * 100 : soe.PronFluency)
+      : accuracy;
+    const completeness = typeof soe.PronCompletion === 'number' && soe.PronCompletion >= 0
+      ? Math.round(soe.PronCompletion <= 1 ? soe.PronCompletion * 100 : soe.PronCompletion)
+      : (tokens.length ? Math.round((validCnt / tokens.length) * 100) : 0);
+
+    if (insertions.length) {
+      feedback.push({ word: insertions.slice(0, 3).join(' '), clean: '', level: 'warn', text: `检测到多读词：${insertions.slice(0, 4).join(', ')}` });
+    }
+    if (!feedback.length && overall >= 85) {
+      feedback.push({ word: '发音很棒', clean: '', level: 'ok', text: '腾讯云音素级评测非常标准！点击任意单词可查看每个音标的细项得分。' });
+    }
+
+    return {
+      engine: 'tencent_soe',
+      engineLabel: '腾讯云智聆音素级',
+      overall,
+      accuracy,
+      completeness,
+      fluency,
+      prosody: null,
+      wpm: null,
+      transcript: tokens.map((t, i) => (wordResults[i] && wordResults[i].status !== 'omit' ? t.raw : '')).filter(Boolean).join(' '),
+      wordResults,
+      insertions,
+      feedback: feedback.slice(0, 8),
+      weaknessHits
+    };
+  }
+
+  async function testTencentSoeConnection(proxyUrl, accessCode = '') {
+    const url = (proxyUrl || '').trim();
+    if (!url) return { ok: false, message: '请先输入腾讯云云函数 URL（如 https://xxx.scf.tencentcs.com/）' };
+    try {
+      const sep = url.includes('?') ? '&' : '?';
+      const headers = {};
+      if (accessCode && accessCode.trim()) headers['X-Access-Code'] = accessCode.trim();
+      const res = await fetch(`${url}${sep}ping=1`, { method: 'GET', headers });
+      const data = await res.json();
+      if (res.ok && data && data.ok) {
+        return { ok: true, message: data.message || '连接成功！腾讯云智聆音素级纠音已就绪。' };
+      }
+      return { ok: false, message: (data && (data.error || data.message)) || `云函数返回 HTTP ${res.status}` };
+    } catch (err) {
+      return { ok: false, message: '无法连通该云函数地址，请检查 URL 是否正确、是否已开启公网「函数 URL」与 CORS。' };
+    }
+  }
+
   // Test Azure key & region with a tiny 0.35s quiet WAV
   async function testAzureConnection(key, region) {
     const cleanRegion = (region || 'eastasia').trim().toLowerCase();
@@ -1187,12 +1408,14 @@
     annotateVerseTokens,
     evaluateTranscript,
     evaluateWithAzure,
+    evaluateWithTencentSoe,
+    parseTencentSoeResponse,
+    testTencentSoeConnection,
     testAzureConnection,
     encodeWav16k,
     resampleTo16k,
     preprocessAudioForAsr,
     WavRecorder,
-    LocalAiAsr,
     detectEnvironment
   };
 })(window);

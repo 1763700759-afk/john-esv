@@ -13,7 +13,7 @@
   <link rel="icon" type="image/png" href="./icon-192.png">
   <link rel="manifest" href="./app.webmanifest">
   <title>恩声 · 约翰福音 ESV 英语纠音</title>
-  <link rel="stylesheet" href="./styles.css?v=4">
+  <link rel="stylesheet" href="./styles.css?v=5">
 </head>
 <body>
   <div class="app-shell">
@@ -28,7 +28,7 @@
         </svg>
         <div>
           <div class="brand-title">恩声</div>
-          <div class="brand-sub">约翰福音 · ESV 纠音 v4</div>
+          <div class="brand-sub">约翰福音 · ESV 纠音 v5</div>
         </div>
       </div>
       <div class="topbar-actions">
@@ -384,35 +384,35 @@
             <input type="radio" name="engineMode" value="auto" checked>
             <div>
               <strong>智能自动（推荐 ⭐）</strong>
-              <span>填了 Azure 密钥自动用音素级专业纠音；否则自动启用本站内置「本地 AI 语音纠音」，中国大陆任意浏览器免翻墙直用！</span>
+              <span>优先使用已接入的「腾讯云智聆 SOE」或「微软 Azure」音素级专业纠音；未配置时在 Safari / Edge 自动用系统免费听写。</span>
             </div>
           </label>
           <label class="radio-card">
-            <input type="radio" name="engineMode" value="local_ai">
+            <input type="radio" name="engineMode" value="tencent_soe">
             <div>
-              <strong>内置本地 AI 语音纠音（零密钥 · 中国大陆全浏览器可用）</strong>
-              <span>内置 Moonshine-Tiny 英语识别模型，首次使用加载约 30MB 并永久缓存到本机，支持 Chrome / Edge / Safari / 手机离线逐词纠音。</span>
+              <strong>腾讯云智聆 SOE 音素级纠音（多人共用首选 · 国内直连 ⭐）</strong>
+              <span>专为中国人英语纠音优化，精确到每个音标与重音节！新人 ¥9.9 / 1 万次（微信/支付宝），通过腾讯云函数安全转发、免备案。</span>
             </div>
           </label>
           <label class="radio-card">
             <input type="radio" name="engineMode" value="azure">
             <div>
-              <strong>微软 Azure AI 专业音素级纠音（中国大陆直连）</strong>
-              <span>精确到每个国际音标 IPA 打分 + 准确度/流利度/韵律，每月 5 小时永久免费。</span>
+              <strong>微软 Azure AI 音素级纠音（个人/小小组免费 5 小时/月）</strong>
+              <span>香港/新加坡节点国内直连，支持音素得分 + 韵律语调评估。</span>
             </div>
           </label>
           <label class="radio-card">
             <input type="radio" name="engineMode" value="browser">
             <div>
-              <strong>浏览器自带语音识别（零下载 · 适合 iPhone Safari / Edge）</strong>
-              <span>不下载本地模型，直接调用系统听写（注意：Chrome 在中国大陆常因谷歌受限无法连通）。</span>
+              <strong>系统自带免费语音（零配置 · 推荐 iPhone Safari / Edge）</strong>
+              <span>无需任何密钥，调用苹果 Safari 或微软 Edge 听写结合本地音标诊断。</span>
             </div>
           </label>
           <label class="radio-card">
             <input type="radio" name="engineMode" value="local">
             <div>
-              <strong>纯本地录音对比模式（仅自听不打分）</strong>
-              <span>仅本地录音与 ESV 真人原声 A/B 对比，附带语速、停顿与波形分析。</span>
+              <strong>纯本地录音对比模式（离线仅自听不打分）</strong>
+              <span>仅本地录音与 ESV 真人原声 1:1 交替对比。</span>
             </div>
           </label>
         </div>
@@ -421,36 +421,50 @@
       <hr style="border:0;border-top:1px solid var(--border-soft);margin:14px 0">
 
       <div class="field">
-        <label for="azureKey">微软 Azure Speech 密钥（可选，仅保存在本机浏览器）</label>
-        <input id="azureKey" type="password" placeholder="粘贴 Azure 语音资源 Key 1…" autocomplete="off">
+        <label for="soeProxyUrl">☁️ 腾讯云智聆（SOE）云函数 URL（多人共享推荐）</label>
+        <input id="soeProxyUrl" type="url" placeholder="https://xxxxxx.scf.tencentcs.com/" autocomplete="off">
+        <small>在腾讯云云函数 SCF 粘贴项目内的 <code>scf-backend/index.py</code> 开启「函数 URL」即可获得（无需域名和备案）。</small>
       </div>
       <div class="field">
-        <label for="azureRegion">Azure 服务区域（中国大陆推荐东亚香港或东南亚）</label>
-        <select id="azureRegion">
-          <option value="eastasia">eastasia（东亚 · 香港，大陆延迟低 ⭐）</option>
-          <option value="southeastasia">southeastasia（东南亚 · 新加坡）</option>
-          <option value="japaneast">japaneast（日本东部 · 东京）</option>
-          <option value="westus">westus（美国西部）</option>
-          <option value="eastus">eastus（美国东部）</option>
-          <option value="chinanorth2">chinanorth2（世纪互联中国北部 2）</option>
-          <option value="chinaeast2">chinaeast2（世纪互联中国东部 2）</option>
-        </select>
-        <small>微软 Azure Speech 免费层（F0）提供<strong>每月 5 小时永久免费</strong>语音评估，足够个人每天练 10 分钟圣经发音。</small>
+        <label for="soeAccessCode">团契访问口令（可选，若云函数未设口令请留空）</label>
+        <input id="soeAccessCode" type="text" placeholder="留空表示免口令" autocomplete="off">
       </div>
-
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
-        <button class="btn btn-soft" id="btnTestAzure" type="button" style="min-height:40px;font-size:13.5px">测试 Azure 连通性</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+        <button class="btn btn-soft" id="btnTestSoe" type="button" style="min-height:40px;font-size:13.5px">测试腾讯云函数连通性</button>
         <button class="btn btn-primary" id="btnSaveSettings" type="button" style="min-height:40px;font-size:13.5px;flex:1">保存设置</button>
       </div>
-      <div id="azureTestMsg" style="font-size:13px;min-height:20px;margin-bottom:8px"></div>
+      <div id="soeTestMsg" style="font-size:13px;min-height:20px;margin-bottom:10px"></div>
 
       <details>
-        <summary>如何免费获取 Azure 语音密钥？（2 分钟教程）</summary>
+        <summary>📘 如何 3 分钟开通腾讯云智聆（¥9.9 / 1万次 · 无需备案）？</summary>
         <ol>
-          <li>打开 <strong>portal.azure.com</strong> 并登录微软账号。</li>
-          <li>搜索并创建 <strong>Speech（语音服务）</strong> 资源，区域选 <strong>East Asia（东亚）</strong>，定价层选 <strong>Free F0（免费，每月 5 小时）</strong>。</li>
-          <li>创建完成后进入资源 → 左侧「密钥和终结点（Keys and Endpoint）」→ 复制 <strong>KEY 1</strong> 粘贴到上方即可。</li>
+          <li>登录腾讯云控制台，开通 <strong>口语评测（SOE）</strong> 并买 ¥9.9 的 1 万次体验包（微信/支付宝即可）。</li>
+          <li>在「访问管理 CAM」新建 API 密钥拿到 <strong>SecretId / SecretKey</strong>。</li>
+          <li>进入 <strong>云函数 SCF（选广州或上海）</strong> → 新建 Python 3.9 事件函数 → 粘贴项目里的 <code>scf-backend/index.py</code>，在环境变量填入 <code>TENCENT_SECRET_ID</code> 和 <code>TENCENT_SECRET_KEY</code>。</li>
+          <li>开启「函数 URL」（免鉴权），把生成的 HTTPS 地址填到上方（或发给作者写死为默认地址，全团契即可零配置直接用！）。</li>
         </ol>
+      </details>
+
+      <details style="margin-top:10px">
+        <summary>🔧 备选引擎：微软 Azure Speech 密钥配置（每月 5 小时免费）</summary>
+        <div class="field" style="margin-top:10px">
+          <label for="azureKey">微软 Azure Speech 密钥（仅保存在本机浏览器）</label>
+          <input id="azureKey" type="password" placeholder="粘贴 Azure 语音资源 Key 1…" autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="azureRegion">Azure 服务区域（中国大陆推荐东亚香港）</label>
+          <select id="azureRegion">
+            <option value="eastasia">eastasia（东亚 · 香港，大陆延迟低 ⭐）</option>
+            <option value="southeastasia">southeastasia（东南亚 · 新加坡）</option>
+            <option value="japaneast">japaneast（日本东部 · 东京）</option>
+            <option value="westus">westus（美国西部）</option>
+            <option value="eastus">eastus（美国东部）</option>
+            <option value="chinanorth2">chinanorth2（世纪互联中国北部 2）</option>
+            <option value="chinaeast2">chinaeast2（世纪互联中国东部 2）</option>
+          </select>
+        </div>
+        <button class="btn btn-soft" id="btnTestAzure" type="button" style="min-height:38px;font-size:13px">测试 Azure 连通性</button>
+        <div id="azureTestMsg" style="font-size:13px;min-height:18px;margin-top:6px"></div>
       </details>
 
       <div class="field" style="margin-top:12px">
@@ -466,9 +480,9 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="./john-verses.js?v=4"></script>
-  <script src="./john-lexicon.js?v=4"></script>
-  <script src="./speech-engine.js?v=4"></script>
-  <script src="./app.js?v=4"></script>
+  <script src="./john-verses.js?v=5"></script>
+  <script src="./john-lexicon.js?v=5"></script>
+  <script src="./speech-engine.js?v=5"></script>
+  <script src="./app.js?v=5"></script>
 </body>
 </html>

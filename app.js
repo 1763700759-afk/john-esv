@@ -33,6 +33,9 @@
 
   const $ = (id) => document.getElementById(id);
 
+  // 默认共享腾讯云智聆（SOE）云函数 URL（部署 scf-backend/index.py 后填在此处，即可让全团契免配置直接使用！）
+  const DEFAULT_SOE_PROXY_URL = '';
+
   // ---------- Persistent State ----------
   const defaultState = {
     cur: 0,
@@ -45,7 +48,9 @@
     weakness: {},   // cat -> hit count
     customEsv: {},  // "c:v" -> custom pasted ESV text
     settings: {
-      engineMode: 'auto', // 'auto' | 'azure' | 'browser' | 'local'
+      engineMode: 'auto', // 'auto' | 'tencent_soe' | 'azure' | 'browser' | 'local'
+      soeProxyUrl: '',
+      soeAccessCode: '',
       azureKey: '',
       azureRegion: 'eastasia',
       slowRate: 0.75
@@ -188,23 +193,39 @@
     return VERSES.map((r, i) => (r[4] || state.customEsv[`${r[0]}:${r[1]}`] ? i : -1)).filter((i) => i >= 0);
   }
 
+  function getSoeProxyUrl() {
+    return (state.settings.soeProxyUrl || DEFAULT_SOE_PROXY_URL || '').trim();
+  }
+
   function resolveEngine() {
     const mode = state.settings.engineMode || 'auto';
+    const hasSoe = Boolean(getSoeProxyUrl());
     const hasAzure = Boolean((state.settings.azureKey || '').trim());
     if (mode === 'local') return { id: 'local', label: '纯本地录音对比', ok: true };
-    if (mode === 'local_ai') return { id: 'local_ai', label: '内置本地 AI 纠音（免翻墙）', ok: true };
+    if (mode === 'tencent_soe') {
+      return hasSoe
+        ? { id: 'tencent_soe', label: '腾讯云智聆音素级（国内直连）', ok: true }
+        : { id: 'local', label: '待接入腾讯云智聆（点此设置）', ok: false };
+    }
     if (mode === 'azure') {
       return hasAzure
         ? { id: 'azure', label: `Azure 音素级 (${state.settings.azureRegion})`, ok: true }
-        : { id: 'local_ai', label: '未填 Azure，已用内置本地 AI', ok: true };
+        : { id: 'local', label: '未填 Azure 密钥（点此设置）', ok: false };
     }
     if (mode === 'browser') {
-      if (ENV.hasWebSpeech) return { id: 'browser', label: ENV.isIOS ? 'Safari 免费语音纠音' : (ENV.isEdge ? 'Edge 免费语音纠音' : '浏览器自带语音'), ok: true };
-      return { id: 'local_ai', label: '内置本地 AI 纠音', ok: true };
+      if (ENV.hasWebSpeech) return { id: 'browser', label: ENV.isIOS || ENV.isSafari ? 'Safari 系统语音纠音' : (ENV.isEdge ? 'Edge 系统语音纠音' : '浏览器自带语音'), ok: true };
+      return { id: 'local', label: '当前浏览器仅支持录音对比', ok: false };
     }
-    // auto mode: Azure if configured, otherwise self-hosted Local AI (works in 100% of browsers in China!)
+    // auto mode: Tencent SOE (best for multi-user China) -> Azure -> Safari/Edge system speech -> local guide
+    if (hasSoe) return { id: 'tencent_soe', label: '腾讯云智聆音素级（国内直连）', ok: true };
     if (hasAzure) return { id: 'azure', label: `Azure 音素级 (${state.settings.azureRegion})`, ok: true };
-    return { id: 'local_ai', label: '内置本地 AI 纠音（国内直连）', ok: true };
+    if (ENV.hasWebSpeech && (ENV.isIOS || ENV.isSafari || ENV.isEdge)) {
+      return { id: 'browser', label: ENV.isEdge ? 'Edge 免费直连纠音' : 'Safari 免费直连纠音', ok: true };
+    }
+    if (ENV.hasWebSpeech) {
+      return { id: 'browser', label: '待配专业引擎（点右上角接入腾讯云）', ok: false };
+    }
+    return { id: 'local', label: '待配专业引擎（点右上角接入腾讯云）', ok: false };
   }
 
   function updateEngineBadges() {
@@ -222,26 +243,12 @@
       if (ENV.isWeChat) {
         envBanner.hidden = false;
         envBanner.innerHTML = '检测到微信内置浏览器：请点右上角 <strong>···</strong> 选择 <strong>在默认浏览器打开（Safari / Edge）</strong>，即可正常使用麦克风纠音并添加到桌面。';
+      } else if (!getSoeProxyUrl() && !(state.settings.azureKey || '').trim()) {
+        envBanner.hidden = false;
+        envBanner.innerHTML = '💡 <strong>多人专业纠音待接入</strong>：点右上角 <strong>⚙ 引擎</strong> 填入你的<strong>腾讯云智聆（SOE）云函数地址</strong>（¥9.9 / 1万次，国内直连零延迟、精确到每个音标和重音）；暂未接入前可用 <strong>iPhone Safari / Edge</strong> 免费体验。';
       } else {
         envBanner.hidden = true;
       }
-    }
-  }
-
-  function showAiProgress(info) {
-    const wrap = $('aiProgressWrap');
-    if (!wrap) return;
-    if (!info) {
-      wrap.hidden = true;
-      return;
-    }
-    wrap.hidden = false;
-    $('aiProgressText').textContent = info.text || '正在加载本地 AI 语音模型…';
-    const pct = Math.max(0, Math.min(100, info.pct || 0));
-    $('aiProgressPct').textContent = info.busy ? '分析中' : `${pct}%`;
-    $('aiProgressFill').style.width = `${pct}%`;
-    if (info.ready) {
-      setTimeout(() => { if (!$('aiProgressWrap').hidden && $('aiProgressPct').textContent === '100%') $('aiProgressWrap').hidden = true; }, 1200);
     }
   }
 
@@ -804,7 +811,7 @@
 
   async function runSingleWordCheck(targetWord, statusEl, onPass) {
     if (wordTestActive) {
-      // Stop WAV recording and evaluate single word with Azure or Local AI
+      // Stop WAV recording and evaluate single word with Tencent SOE or Azure
       if (wordTestWav) {
         const wav = wordTestWav;
         wordTestWav = null;
@@ -812,8 +819,18 @@
         $('wcTest').textContent = '🎙 单读此词纠音';
         const engNow = resolveEngine();
         try {
-          const { wavBlob, pcm16k } = wav.stop(1);
-          if (engNow.id === 'azure') {
+          const { wavBlob } = wav.stop(1);
+          if (engNow.id === 'tencent_soe') {
+            statusEl.textContent = '正在提交腾讯云智聆音素评测…';
+            const res = await Speech.evaluateWithTencentSoe({
+              wavBlob,
+              targetText: targetWord,
+              proxyUrl: getSoeProxyUrl(),
+              accessCode: state.settings.soeAccessCode,
+              singleWord: true
+            });
+            handleSingleWordResult(targetWord, res, statusEl, onPass);
+          } else {
             statusEl.textContent = '正在用 Azure 音素评估这个单词…';
             const res = await Speech.evaluateWithAzure({
               wavBlob,
@@ -821,22 +838,6 @@
               key: state.settings.azureKey,
               region: state.settings.azureRegion
             });
-            handleSingleWordResult(targetWord, res, statusEl, onPass);
-          } else {
-            statusEl.textContent = Speech.LocalAiAsr.isReady()
-              ? '本地 AI 正在听辨你的读音…'
-              : '首次加载本地 AI 模型（约 30MB，完成后永久缓存）…';
-            const txt = await Speech.LocalAiAsr.transcribe(pcm16k, (info) => {
-              if (info && info.text) statusEl.textContent = info.text;
-            });
-            const res = Speech.evaluateTranscript({
-              targetText: targetWord,
-              transcript: txt,
-              confidence: 0.92,
-              durationSec: 1
-            });
-            res.engine = 'local_ai';
-            res.engineLabel = '内置本地 AI';
             handleSingleWordResult(targetWord, res, statusEl, onPass);
           }
         } catch (err) {
@@ -850,16 +851,13 @@
 
     stopAllAudio();
     const eng = resolveEngine();
-    if (eng.id === 'azure' || eng.id === 'local_ai') {
-      if (eng.id === 'local_ai' && !Speech.LocalAiAsr.isReady()) {
-        Speech.LocalAiAsr.preload((info) => { if (info && info.text) statusEl.textContent = info.text; });
-      }
+    if (eng.id === 'tencent_soe' || eng.id === 'azure') {
       try {
         wordTestWav = new Speech.WavRecorder();
         await wordTestWav.start();
         wordTestActive = true;
         $('wcTest').textContent = '■ 读完点此评分';
-        statusEl.textContent = `🎙 请大声清晰读出 "${targetWord}"，读完后再点按钮（或 3.5 秒自动评分）…`;
+        statusEl.textContent = `🎙 请清晰读出 "${targetWord}"，读完后再点按钮（或 3.5 秒自动评分）…`;
         setTimeout(() => {
           if (wordTestActive && wordTestWav) runSingleWordCheck(targetWord, statusEl, onPass);
         }, 3500);
@@ -1022,11 +1020,7 @@
 
     const btn = $('btnRecord');
 
-    if (recordMode === 'azure' || recordMode === 'local_ai' || recordMode === 'local') {
-      // Start background model preload immediately while user is reading!
-      if (recordMode === 'local_ai' && !Speech.LocalAiAsr.isReady()) {
-        Speech.LocalAiAsr.preload(showAiProgress);
-      }
+    if (recordMode === 'tencent_soe' || recordMode === 'azure' || recordMode === 'local') {
       try {
         wavRecorder = new Speech.WavRecorder((lvl) => {
           waveHistory.shift();
@@ -1038,13 +1032,13 @@
         $('micIcon').textContent = '⏹';
         $('micLabel').textContent = recordMode === 'local'
           ? '停止并对比原声'
-          : (recordMode === 'azure' ? '读完点击评分（Azure）' : '读完点击纠音打分');
+          : (recordMode === 'tencent_soe' ? '读完点击音素纠音' : '读完点击评分（Azure）');
         $('liveTranscript').hidden = false;
         $('liveTranscript').textContent = recordMode === 'local'
           ? '🎙 正在本地录音，读完后点击停止即可与 ESV 原声 1:1 对比…'
-          : (recordMode === 'azure'
-            ? '🎙 正在录制高保真 16kHz 音频，读完后点击按钮即刻进行音素级打分…'
-            : '🎙 正在录音，请自然大声朗读经文，读完点击红色按钮即刻由本地 AI 逐词纠音…');
+          : (recordMode === 'tencent_soe'
+            ? '🎙 正在清晰收音，读完经文后点击红色按钮，腾讯云智聆将立刻逐词、逐音标纠音…'
+            : '🎙 正在录制高保真 16kHz 音频，读完后点击按钮即刻进行音素级打分…');
         startWaveLoop(false);
       } catch (err) {
         showToast(err.message || '无法访问麦克风，请允许浏览器麦克风权限', 3500);
@@ -1206,41 +1200,28 @@
       drawIdleWave();
     }
 
-    if (recordMode === 'local_ai') {
-      if (!wavResult || durationSec < 0.35 || !wavResult.pcm16k || wavResult.pcm16k.length < 4000) {
+    if (recordMode === 'tencent_soe') {
+      if (!wavResult || durationSec < 0.35 || !wavResult.wavBlob) {
         showToast('录音时间太短，请清晰读出经文后再点击停止');
         return;
       }
+      if (wavResult.acoustic && wavResult.acoustic.peakMax < 0.004) {
+        renderLocalAcousticOnly(wavResult.acoustic, '未检测到明显声音（已自动拦截，未消耗腾讯云评测次数）。请确认麦克风未静音并靠近朗读。');
+        return;
+      }
       $('liveTranscript').hidden = false;
-      $('liveTranscript').textContent = Speech.LocalAiAsr.isReady()
-        ? '⏳ 本地 AI 正在分析你的每个单词发音…'
-        : '⏳ 首次下载并初始化本地 AI 语音模型中（约 30MB，完成后永久缓存，本次录音已安全保存）…';
+      $('liveTranscript').textContent = '⏳ 正在提交腾讯云智聆（SOE）逐词音素评测…';
       try {
-        const spokenText = await Speech.LocalAiAsr.transcribe(wavResult.pcm16k, showAiProgress);
-        showAiProgress(null);
-        if (!spokenText) {
-          renderLocalAcousticOnly(
-            wavResult.acoustic,
-            '本地 AI 未能从这段录音中听到清晰英文语音，请先点「听我的录音」确认麦克风音量正常，然后靠近麦克风重新朗读。'
-          );
-          return;
-        }
-        const res = Speech.evaluateTranscript({
+        const res = await Speech.evaluateWithTencentSoe({
+          wavBlob: wavResult.wavBlob,
           targetText,
-          transcript: spokenText,
-          confidence: 0.92,
-          durationSec: wavResult.acoustic.activeSec || durationSec,
-          acoustic: wavResult.acoustic
+          proxyUrl: getSoeProxyUrl(),
+          accessCode: state.settings.soeAccessCode,
+          singleWord: false
         });
-        res.engine = 'local_ai';
-        res.engineLabel = '内置本地 AI';
         renderEvaluationResult(res, wavResult.acoustic);
       } catch (err) {
-        showAiProgress(null);
-        renderLocalAcousticOnly(
-          wavResult.acoustic,
-          `本地 AI 引擎加载受阻（${err.message}）。可刷新重试，或在右上角「⚙ 引擎」切换为 Safari/Edge 自带语音或微软 Azure 免费引擎。`
-        );
+        renderLocalAcousticOnly(wavResult.acoustic, `腾讯云评测未完成：${err.message}`);
       }
       return;
     }
@@ -1336,46 +1317,12 @@
     if (warningMsg) {
       fb.hidden = false;
       const peakPct = acoustic ? Math.round((acoustic.peakMax || 0) * 100) : 0;
-      const retryBtn = lastRecordedPcm16k
-        ? '<button class="mini-btn" style="background:var(--brand);color:#fff;border-color:var(--brand)" id="btnRetryLocalAi">🔁 用内置 AI 重试刚才录音</button> '
-        : '';
-      fb.innerHTML = `<strong>诊断信息（v4 · 峰值音量 ${peakPct}%）：</strong>${warningMsg}<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">${retryBtn}<button class="mini-btn" id="btnOpenSettingsFromFb">⚙ 切换纠音引擎 / 配置 Azure</button></div>`;
-      const retry = $('btnRetryLocalAi');
-      if (retry) {
-        retry.onclick = async () => {
-          if (!lastRecordedPcm16k) return;
-          retry.disabled = true;
-          $('liveTranscript').textContent = '⏳ 正在用内置本地 AI 重新识别刚才的录音…';
-          try {
-            const txt = await Speech.LocalAiAsr.transcribe(lastRecordedPcm16k, showAiProgress);
-            showAiProgress(null);
-            if (!txt) {
-              showToast('仍未听出清晰英文，建议靠近麦克风重录一遍');
-              retry.disabled = false;
-              return;
-            }
-            const res = Speech.evaluateTranscript({
-              targetText: getActiveTargetText(),
-              transcript: txt,
-              confidence: 0.92,
-              durationSec: (lastRecordedAcoustic && lastRecordedAcoustic.activeSec) || 3,
-              acoustic: lastRecordedAcoustic
-            });
-            res.engine = 'local_ai';
-            res.engineLabel = '内置本地 AI';
-            renderEvaluationResult(res, lastRecordedAcoustic);
-          } catch (err) {
-            showAiProgress(null);
-            showToast(`重试失败：${err.message}`, 3500);
-            retry.disabled = false;
-          }
-        };
-      }
+      fb.innerHTML = `<strong>诊断信息（v5 · 峰值音量 ${peakPct}%）：</strong>${warningMsg}<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap"><button class="mini-btn" style="background:var(--brand);color:#fff;border-color:var(--brand)" id="btnOpenSettingsFromFb">⚙ 接入腾讯云智聆 SOE / 切换引擎</button></div>`;
       const jump = $('btnOpenSettingsFromFb');
       if (jump) jump.onclick = openSettingsDialog;
     } else {
       fb.hidden = false;
-      fb.innerHTML = '提示：刚才使用的是<strong>「仅录音自听对比」</strong>，所以不会逐词标错。想要系统自动标出读错的词和舌位指导，请点击上方绿色大按钮 <strong>🎙 开始跟读纠音</strong>。';
+      fb.innerHTML = '提示：刚才使用的是<strong>「仅录音自听对比」</strong>，所以不会逐词标错。想要系统自动标出读错的词、音标与舌位指导，请点击上方绿色大按钮 <strong>🎙 开始跟读纠音</strong>。';
     }
   }
 
@@ -1418,7 +1365,12 @@
         btn.className = `rw-pill ${w.status}`;
         let sub = `${w.score}分`;
         if (w.status === 'omit') sub = '漏读';
-        else if (w.status === 'err' && w.spoken && w.spoken !== w.clean) sub = `听成 ${w.spoken}`;
+        else if (w.phonemes && w.phonemes.length) {
+          const worstP = w.phonemes.filter((p) => p.score < 72 && p.symbol).sort((a, b) => a.score - b.score)[0];
+          if (worstP) sub = `${w.score}分 · /${worstP.symbol}/`;
+          else if (w.stressMissed) sub = `${w.score}分 · 重音`;
+          else if (w.status === 'ok') sub = `${w.score} ✓`;
+        } else if (w.status === 'err' && w.spoken && w.spoken !== w.clean) sub = `听成 ${w.spoken}`;
         else if (w.status === 'warn' && w.spoken && w.spoken !== w.clean) sub = `近似 ${w.spoken}`;
         else if (w.status === 'ok') sub = '✓';
         btn.innerHTML = `<span>${w.word}</span><small>${sub}</small>`;
@@ -1746,6 +1698,9 @@
     const dlg = $('settingsDialog');
     const radios = dlg.querySelectorAll('input[name="engineMode"]');
     radios.forEach((r) => { r.checked = r.value === (state.settings.engineMode || 'auto'); });
+    $('soeProxyUrl').value = state.settings.soeProxyUrl || DEFAULT_SOE_PROXY_URL || '';
+    $('soeAccessCode').value = state.settings.soeAccessCode || '';
+    $('soeTestMsg').textContent = '';
     $('azureKey').value = state.settings.azureKey || '';
     $('azureRegion').value = state.settings.azureRegion || 'eastasia';
     $('slowRate').value = String(state.settings.slowRate || 0.75);
@@ -1982,6 +1937,15 @@
     $('btnSettings').onclick = openSettingsDialog;
     $('btnEngineQuick').onclick = openSettingsDialog;
     $('btnCloseSettings').onclick = () => $('settingsDialog').close();
+    $('btnTestSoe').onclick = async () => {
+      const url = $('soeProxyUrl').value.trim();
+      const code = $('soeAccessCode').value.trim();
+      $('soeTestMsg').style.color = 'var(--ink-soft)';
+      $('soeTestMsg').textContent = '正在测试腾讯云智聆云函数连通性…';
+      const res = await Speech.testTencentSoeConnection(url, code);
+      $('soeTestMsg').style.color = res.ok ? 'var(--ok)' : 'var(--err)';
+      $('soeTestMsg').textContent = res.message;
+    };
     $('btnTestAzure').onclick = async () => {
       const key = $('azureKey').value.trim();
       const region = $('azureRegion').value;
@@ -1994,6 +1958,8 @@
     $('btnSaveSettings').onclick = () => {
       const checked = $('settingsDialog').querySelector('input[name="engineMode"]:checked');
       state.settings.engineMode = checked ? checked.value : 'auto';
+      state.settings.soeProxyUrl = $('soeProxyUrl').value.trim();
+      state.settings.soeAccessCode = $('soeAccessCode').value.trim();
       state.settings.azureKey = $('azureKey').value.trim();
       state.settings.azureRegion = $('azureRegion').value;
       state.settings.slowRate = Number($('slowRate').value) || 0.75;
@@ -2008,6 +1974,7 @@
     $('btnExportData').onclick = () => {
       const copy = JSON.parse(JSON.stringify(state));
       copy.settings.azureKey = ''; // never leak secret key in export
+      copy.settings.soeAccessCode = '';
       const blob = new Blob([JSON.stringify(copy, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
