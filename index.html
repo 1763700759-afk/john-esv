@@ -13,7 +13,7 @@
   <link rel="icon" type="image/png" href="./icon-192.png">
   <link rel="manifest" href="./app.webmanifest">
   <title>恩声 · 约翰福音 ESV 英语纠音</title>
-  <link rel="stylesheet" href="./styles.css?v=6">
+  <link rel="stylesheet" href="./styles.css?v=7">
 </head>
 <body>
   <div class="app-shell">
@@ -28,7 +28,7 @@
         </svg>
         <div>
           <div class="brand-title">恩声</div>
-          <div class="brand-sub">约翰福音 · ESV 纠音 v6</div>
+          <div class="brand-sub">约翰福音 · ESV 纠音 v7</div>
         </div>
       </div>
       <div class="topbar-actions">
@@ -133,7 +133,10 @@
               <button class="mini-btn" id="wcClose" aria-label="关闭单词卡">✕</button>
             </div>
             <p class="word-coach-zh" id="wcZh"></p>
-            <div class="word-coach-tip" id="wcTip"></div>
+            <div class="word-coach-tip">
+              <span id="wcTip"></span>
+              <button class="speak-tip-btn" id="wcSpeakTip" type="button" title="用中文语音读出发音嘴型指导">🔊 听讲解</button>
+            </div>
             <div class="phoneme-bars" id="wcPhonemes" hidden></div>
             <div class="word-coach-actions">
               <button class="btn btn-primary" id="wcPlay">🔊 标准读音</button>
@@ -246,7 +249,10 @@
           <div class="coach-feedback" id="coachBox">
             <h3>
               <span id="coachBoxTitle">💡 逐词纠音建议</span>
-              <button class="mini-btn" id="btnDrillMistakes" hidden>只练本次错词</button>
+              <span class="coach-head-btns">
+                <button class="speak-tip-btn" id="btnSpeakAllTips" type="button" hidden>🔊 朗读全部建议</button>
+                <button class="mini-btn" id="btnDrillMistakes" hidden>只练本次错词</button>
+              </span>
             </h3>
             <ul class="coach-list" id="coachList"></ul>
           </div>
@@ -480,9 +486,9 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="./john-verses.js?v=6"></script>
-  <script src="./john-lexicon.js?v=6"></script>
-  <script src="./speech-engine.js?v=6"></script>
-  <script src="./app.js?v=6"></script>
+  <script src="./john-verses.js?v=7"></script>
+  <script src="./john-lexicon.js?v=7"></script>
+  <script src="./speech-engine.js?v=7"></script>
+  <script src="./app.js?v=7"></script>
 </body>
 </html>

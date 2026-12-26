@@ -101,6 +101,54 @@
     "he'll": 'he will', "we'll": 'we will', "they'll": 'they will', "let's": 'let us'
   };
 
+  const IPA_SPOKEN_NAMES = {
+    'ɜːr': '卷舌长音', 'ɜː': '卷舌长音', 'ɝ': '卷舌音',
+    'iː': '拉长的衣音', 'uː': '拉长的乌音', 'ɑː': '大口啊音', 'ɔː': '圆唇奥音',
+    'eɪ': '双元音诶', 'aɪ': '双元音爱', 'oʊ': '双元音欧', 'aʊ': '双元音奥', 'ɔɪ': '双元音奥衣',
+    'tʃ': '类似吃的破擦音', 'dʒ': '类似吉的浊音', 'θ': '咬舌清音', 'ð': '咬舌浊音',
+    'ʃ': '类似嘘的卷舌音', 'ʒ': '浊卷舌音', 'ŋ': '后鼻音',
+    'æ': '大口哎音', 'ɪ': '短促的衣音', 'ʊ': '短促的乌音', 'ʌ': '短啊音', 'ə': '轻读弱元音',
+    'ɹ': '卷舌音', 'r': '卷舌音', 'l': '舌边音', 'v': '上门牙轻咬下唇音', 'w': '双唇收圆音',
+    's': '嘶音', 'z': '声带震动的兹音', 't': '轻收尾音', 'd': '轻收尾音', 'p': '闭唇轻收音',
+    'k': '轻收尾音', 'f': '咬唇送气音', 'n': '前鼻音', 'm': '闭唇鼻音', 'h': '轻呵气音'
+  };
+
+  function getPlainPhonemeName(sym) {
+    if (!sym) return '';
+    const clean = String(sym).replace(/[\/ˈˌ\s]/g, '');
+    return IPA_SPOKEN_NAMES[clean] || IPA_SPOKEN_NAMES[clean[0]] || clean;
+  }
+
+  // Convert any written coaching tip containing IPA symbols into natural spoken Chinese for zero-basis learners
+  function toSpeakableChinese(rawText, stripLeadingWord = '') {
+    if (!rawText) return '';
+    let s = String(rawText);
+    if (stripLeadingWord) {
+      const esc = stripLeadingWord.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      s = s.replace(new RegExp('^\\s*' + esc + '\\s*', 'i'), '');
+    }
+    // Remove emoji / decorative markers
+    s = s.replace(/[⚠️💡🔊🐢🎙✅❌✨📖]/g, '');
+    s = s.replace(/本次纠音诊断[:：]/g, '');
+    s = s.replace(/发音要领[:：]/g, '');
+    // Collapse "【咬舌清音 /θ/】" cleanly into "咬舌清音" without doubling!
+    s = s.replace(/【([^】]+?)\s*\/[^\/]+\/】/g, '$1');
+    // Replace remaining /ipa/ tokens with beginner-friendly plain Chinese sound descriptions
+    s = s.replace(/\/([^\/\s]{1,18})\//g, (_, inner) => {
+      const key = inner.replace(/[ˈˌ]/g, '');
+      if (IPA_SPOKEN_NAMES[key]) return IPA_SPOKEN_NAMES[key];
+      if (key.length > 3) return '';
+      return IPA_SPOKEN_NAMES[key[0]] || '';
+    });
+    s = s.replace(/s\/z\/d\/t/gi, '思、兹、得、特');
+    s = s.replace(/薄弱音标/g, '这个音');
+    s = s.replace(/音标/g, '发音');
+    s = s.replace(/（([^）]{1,14})）/g, '，$1，');
+    s = s.replace(/[—–]+/g, '，');
+    s = s.replace(/[,，]{2,}/g, '，').replace(/^[，,\s]+/, '').replace(/\s+/g, ' ').trim();
+    return s;
+  }
+
   const PHONEME_TIPS = {
     'θ': { cat: 'th_sound', label: 'th 清咬舌音 /θ/', tip: '舌尖轻轻伸到上下门牙之间再送气（不震动声带），切忌读成 /s/。' },
     'ð': { cat: 'th_sound', label: 'th 浊咬舌音 /ð/', tip: '舌尖轻放上下门牙之间同时声带震动，不要读成 /z/ 或 /d/。' },
@@ -739,12 +787,13 @@
         if (badPhones.length) {
           const worst = badPhones.sort((a, b) => a.score - b.score)[0];
           const pInfo = PHONEME_TIPS[worst.symbol] || PHONEME_TIPS[worst.symbol[0]];
+          const pName = getPlainPhonemeName(worst.symbol);
           if (pInfo) {
             addWeakness(pInfo.cat);
-            tip = `薄弱音标 /${worst.symbol}/（${worst.score}分）：${pInfo.tip}`;
+            tip = `薄弱发音【${pName} /${worst.symbol}/】（${worst.score}分）：${pInfo.tip}`;
           } else {
             addWeakness(tok.trickyCat);
-            tip = `音标 /${worst.symbol}/ 得分偏低（${worst.score}分），请点击下方慢速听读该词。`;
+            tip = `薄弱发音【${pName} /${worst.symbol}/】（${worst.score}分）：请点下方「慢速拆解」多跟读两遍。`;
           }
         } else {
           addWeakness(tok.trickyCat);
@@ -1014,12 +1063,13 @@
         if (badPhones.length) {
           const worst = badPhones.slice().sort((a, b) => a.score - b.score)[0];
           const pInfo = PHONEME_TIPS[worst.symbol] || PHONEME_TIPS[worst.symbol[0]];
+          const pName = getPlainPhonemeName(worst.symbol);
           if (pInfo) {
             addWeakness(pInfo.cat);
-            tip = `薄弱音标 /${worst.symbol}/（${worst.score}分）：${pInfo.tip}`;
+            tip = `薄弱发音【${pName} /${worst.symbol}/】（${worst.score}分）：${pInfo.tip}`;
           } else {
             addWeakness(tok.trickyCat);
-            tip = `音标 /${worst.symbol}/ 得分偏低（${worst.score}分），${tok.tip}`;
+            tip = `薄弱发音【${pName} /${worst.symbol}/】（${worst.score}分）：${tok.tip}`;
           }
         } else if (stressMissed) {
           addWeakness('proper_noun');
@@ -1482,6 +1532,8 @@
   global.GraceSpeech = {
     FUNCTION_WORDS,
     PHONEME_TIPS,
+    getPlainPhonemeName,
+    toSpeakableChinese,
     cleanWord,
     lookupLex,
     getIpa,

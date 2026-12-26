@@ -79,6 +79,8 @@
   let lastTokens = [];
   let selectedWordClean = '';
   let drillQueue = [];
+  let activeCoachBtn = null;
+  let coachSpeakTimer = null;
 
   // Recording / Recognition state
   let isRecording = false;
@@ -301,12 +303,40 @@
       myAudio = null;
     }
     try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch {}
+    clearTimeout(coachSpeakTimer);
+    if (activeCoachBtn) {
+      activeCoachBtn.classList.remove('speaking');
+      if (activeCoachBtn.dataset.idleLabel) activeCoachBtn.textContent = activeCoachBtn.dataset.idleLabel;
+      activeCoachBtn = null;
+    }
     $('btnPlayEsv').textContent = '▶ 听 ESV 原声';
     $('btnPlayContext').textContent = '连上一节听';
     $('btnAbMine').textContent = '▶ 听我的录音';
   }
 
-  // ---------- Browser TTS Helper ----------
+  // ---------- Browser TTS Helpers (English + Bilingual Beginner Coach!) ----------
+  function pickVoice(langPrefix) {
+    try {
+      const voices = (window.speechSynthesis && window.speechSynthesis.getVoices()) || [];
+      if (langPrefix === 'zh') {
+        return (
+          voices.find((v) => /^zh[-_]CN/i.test(v.lang) && /(Xiaoxiao|Xiaoyi|Tingting|Yaoyao|Huihui|Natural|Neural|Google)/i.test(v.name)) ||
+          voices.find((v) => /^zh[-_]CN/i.test(v.lang)) ||
+          voices.find((v) => /^zh/i.test(v.lang)) ||
+          null
+        );
+      }
+      return (
+        voices.find((v) => /en[-_]US/i.test(v.lang) && /(Samantha|Aria|Jenny|Guy|Natural|Neural|Google US)/i.test(v.name)) ||
+        voices.find((v) => /en[-_]US/i.test(v.lang)) ||
+        voices.find((v) => /^en/i.test(v.lang)) ||
+        null
+      );
+    } catch {
+      return null;
+    }
+  }
+
   function speakEnglish(text, rate = 0.88, onDone) {
     if (!text) return false;
     try {
@@ -316,17 +346,94 @@
       const u = new SpeechSynthesisUtterance(text);
       u.lang = 'en-US';
       u.rate = rate;
-      const voices = synth.getVoices() || [];
-      const preferred =
-        voices.find((v) => /en[-_]US/i.test(v.lang) && /(Samantha|Aria|Jenny|Guy|Natural|Neural|Google US)/i.test(v.name)) ||
-        voices.find((v) => /en[-_]US/i.test(v.lang)) ||
-        voices.find((v) => /^en/i.test(v.lang));
-      if (preferred) u.voice = preferred;
+      const v = pickVoice('en');
+      if (v) u.voice = v;
       if (onDone) u.onend = onDone;
       synth.speak(u);
       return true;
     } catch {
       return false;
+    }
+  }
+
+  // Bilingual spoken coaching for zero-basis learners:
+  // Speaks slow English word demo -> plain-Chinese mouth-shape coaching -> normal English word demo!
+  function speakCoachSequence(items, triggerBtn, idleLabel) {
+    const synth = window.speechSynthesis;
+    if (!synth) {
+      showToast('当前浏览器不支持语音朗读功能');
+      return;
+    }
+    const wasSame = activeCoachBtn && activeCoachBtn === triggerBtn;
+    stopAllAudio();
+    if (wasSame) return;
+
+    const myToken = playToken;
+    const utterances = [];
+    const enVoice = pickVoice('en');
+    const zhVoice = pickVoice('zh');
+
+    const pushUtt = (text, isEn, rate) => {
+      const clean = (text || '').trim();
+      if (!clean) return;
+      const u = new SpeechSynthesisUtterance(clean);
+      u.lang = isEn ? 'en-US' : 'zh-CN';
+      u.rate = rate;
+      if (isEn && enVoice) u.voice = enVoice;
+      if (!isEn && zhVoice) u.voice = zhVoice;
+      utterances.push(u);
+    };
+
+    items.forEach((it, idx) => {
+      const word = (it.word || '').trim();
+      const zhTip = Speech.toSpeakableChinese(it.tip || '', word);
+      if (items.length > 1 && word) {
+        pushUtt(`第 ${idx + 1} 个词`, false, 1.0);
+      }
+      if (word && /[A-Za-z]/.test(word)) {
+        pushUtt(word, true, 0.72);
+      }
+      if (zhTip) {
+        pushUtt(zhTip, false, 0.96);
+      }
+      if (word && /[A-Za-z]/.test(word)) {
+        pushUtt('再听一遍标准读音', false, 1.0);
+        pushUtt(word, true, 0.85);
+      }
+    });
+
+    if (!utterances.length) return;
+
+    if (triggerBtn) {
+      triggerBtn.dataset.idleLabel = idleLabel || triggerBtn.textContent;
+      triggerBtn.classList.add('speaking');
+      triggerBtn.textContent = '■ 停止';
+      activeCoachBtn = triggerBtn;
+    }
+
+    const cleanup = () => {
+      if (myToken !== playToken) return;
+      if (activeCoachBtn === triggerBtn && triggerBtn) {
+        triggerBtn.classList.remove('speaking');
+        triggerBtn.textContent = triggerBtn.dataset.idleLabel || idleLabel || '🔊 听讲解';
+        activeCoachBtn = null;
+      }
+    };
+
+    const lastU = utterances[utterances.length - 1];
+    lastU.onend = cleanup;
+    lastU.onerror = cleanup;
+
+    const runQueue = () => {
+      if (myToken !== playToken) return;
+      utterances.forEach((u) => synth.speak(u));
+    };
+
+    // iOS Safari requires synchronous speak() inside tap gesture; Chrome desktop benefits from a tiny post-cancel delay
+    if (ENV.isIOS || ENV.isSafari) {
+      runQueue();
+    } else {
+      coachSpeakTimer = setTimeout(runQueue, 45);
     }
   }
 
@@ -741,7 +848,7 @@
     }
     $('wcTip').textContent = tipText;
 
-    // Render phoneme breakdown if Azure returned phonemes
+    // Render phoneme breakdown if Tencent SOE / Azure returned phonemes (with plain-Chinese names for beginners!)
     const phBox = $('wcPhonemes');
     if (evalWordResult && evalWordResult.phonemes && evalWordResult.phonemes.length) {
       phBox.hidden = false;
@@ -749,8 +856,10 @@
       evalWordResult.phonemes.forEach((p) => {
         const pill = document.createElement('div');
         const cls = p.score >= 82 ? 'ok' : (p.score >= 60 ? 'warn' : 'err');
+        const plain = Speech.getPlainPhonemeName(p.symbol);
         pill.className = `phoneme-pill ${cls}`;
-        pill.innerHTML = `<strong>/${p.symbol}/</strong><span>${p.score}</span>`;
+        pill.title = plain ? `${plain}（${p.score}分）` : `${p.score}分`;
+        pill.innerHTML = `<strong>/${p.symbol}/</strong><span>${p.score}分</span>${plain ? `<span style="font-size:10px;font-weight:500;opacity:.85">${plain.slice(0, 4)}</span>` : ''}`;
         phBox.appendChild(pill);
       });
     } else {
@@ -1277,6 +1386,7 @@
   function renderLocalAcousticOnly(acoustic, warningMsg) {
     $('evalPanel').hidden = false;
     $('resultWordsBox').hidden = true;
+    $('btnSpeakAllTips').hidden = true;
     $('abBar').hidden = !myRecordingUrl;
     $('btnDrillMistakes').hidden = true;
 
@@ -1367,8 +1477,10 @@
         if (w.status === 'omit') sub = '漏读';
         else if (w.phonemes && w.phonemes.length) {
           const worstP = w.phonemes.filter((p) => p.score < 72 && p.symbol).sort((a, b) => a.score - b.score)[0];
-          if (worstP) sub = `${w.score}分 · /${worstP.symbol}/`;
-          else if (w.stressMissed) sub = `${w.score}分 · 重音`;
+          if (worstP) {
+            const pName = Speech.getPlainPhonemeName(worstP.symbol);
+            sub = `${w.score}分 · ${pName ? pName.slice(0, 4) : '/' + worstP.symbol + '/'}`;
+          } else if (w.stressMissed) sub = `${w.score}分 · 重音`;
           else if (w.status === 'ok') sub = `${w.score} ✓`;
         } else if (w.status === 'err' && w.spoken && w.spoken !== w.clean) sub = `听成 ${w.spoken}`;
         else if (w.status === 'warn' && w.spoken && w.spoken !== w.clean) sub = `近似 ${w.spoken}`;
@@ -1384,12 +1496,24 @@
       rwBox.hidden = true;
     }
 
-    $('coachBoxTitle').textContent = '💡 逐词纠音建议';
-    // Coaching feedback list
+    $('coachBoxTitle').textContent = '💡 逐词纠音建议（点右侧按钮可语音播报）';
+    const speakAllBtn = $('btnSpeakAllTips');
+    speakAllBtn.hidden = !res.feedback.length;
+    speakAllBtn.onclick = () => {
+      const seq = res.feedback.map((item) => ({
+        word: item.clean ? item.word : '',
+        tip: item.text
+      }));
+      speakCoachSequence(seq, speakAllBtn, '🔊 朗读全部建议');
+    };
+
+    // Coaching feedback list — each item has its own spoken teacher voice button!
     const list = $('coachList');
     list.replaceChildren();
     res.feedback.forEach((item) => {
       const li = document.createElement('li');
+      const body = document.createElement('div');
+      body.className = 'coach-item-body';
       if (item.clean) {
         const badge = document.createElement('span');
         badge.className = item.level === 'err' ? 'bad-word' : 'warn-word';
@@ -1397,9 +1521,20 @@
         badge.title = '点击精练这个词';
         const matchWord = res.wordResults.find((w) => w.clean === item.clean);
         badge.onclick = () => openWordCoach(item.clean, matchWord || null);
-        li.appendChild(badge);
+        body.appendChild(badge);
       }
-      li.appendChild(document.createTextNode(item.text));
+      body.appendChild(document.createTextNode(item.text));
+      li.appendChild(body);
+
+      const spBtn = document.createElement('button');
+      spBtn.type = 'button';
+      spBtn.className = 'speak-tip-btn';
+      spBtn.textContent = '🔊 听指导';
+      spBtn.title = '示范这个词并用中文语音读出纠正建议';
+      spBtn.onclick = () => {
+        speakCoachSequence([{ word: item.clean ? item.word : '', tip: item.text }], spBtn, '🔊 听指导');
+      };
+      li.appendChild(spBtn);
       list.appendChild(li);
     });
 
@@ -1507,6 +1642,7 @@
           <div class="vocab-actions">
             <button class="btn btn-primary" data-act="play">🔊 听读音</button>
             <button class="btn" data-act="slow">🐢 慢速</button>
+            <button class="btn" data-act="explain">🗣 听中文讲解</button>
             <button class="btn btn-soft" data-act="test">🎙 闯关测试</button>
             <button class="btn" data-act="done">✓ 标为已掌握</button>
           </div>
@@ -1515,6 +1651,8 @@
         const stEl = div.querySelector('[data-role="st"]');
         div.querySelector('[data-act="play"]').onclick = () => speakEnglish(m.word, 0.88);
         div.querySelector('[data-act="slow"]').onclick = () => speakEnglish(m.word, 0.62);
+        const expBtn = div.querySelector('[data-act="explain"]');
+        expBtn.onclick = () => speakCoachSequence([{ word: m.word, tip: m.tip || Speech.getTrickyInfo(key).tip }], expBtn, '🗣 听中文讲解');
         div.querySelector('[data-act="test"]').onclick = () => runSingleWordCheck(m.word, stEl, () => setTimeout(renderVocabView, 900));
         div.querySelector('[data-act="done"]').onclick = () => {
           state.mistakes[key].mastered = true;
@@ -1553,6 +1691,7 @@
           <div class="vocab-actions">
             <button class="btn btn-primary" data-act="play">🔊 标准读音</button>
             <button class="btn" data-act="slow">🐢 慢速拆解</button>
+            <button class="btn" data-act="explain">🗣 听中文讲解</button>
             <button class="btn btn-soft" data-act="test">🎙 单读测试</button>
             <button class="btn" data-act="add">＋ 错词本</button>
           </div>
@@ -1561,6 +1700,8 @@
         const stEl = div.querySelector('[data-role="st"]');
         div.querySelector('[data-act="play"]').onclick = () => speakEnglish(p.word, 0.86);
         div.querySelector('[data-act="slow"]').onclick = () => speakEnglish(p.word, 0.62);
+        const expBtn = div.querySelector('[data-act="explain"]');
+        expBtn.onclick = () => speakCoachSequence([{ word: p.word, tip: `${p.zh}。${p.tip}` }], expBtn, '🗣 听中文讲解');
         div.querySelector('[data-act="test"]').onclick = () => runSingleWordCheck(p.word, stEl);
         div.querySelector('[data-act="add"]').onclick = () => {
           addWordToMistakes(p.word, p.tip);
@@ -1909,6 +2050,9 @@
     };
     $('wcPlay').onclick = () => speakEnglish($('wcTerm').textContent, 0.88);
     $('wcSlow').onclick = () => speakEnglish($('wcTerm').textContent, 0.6);
+    $('wcSpeakTip').onclick = () => {
+      speakCoachSequence([{ word: $('wcTerm').textContent, tip: $('wcTip').textContent }], $('wcSpeakTip'), '🔊 听讲解');
+    };
     $('wcTest').onclick = () => runSingleWordCheck($('wcTerm').textContent, $('wcTestStatus'));
     $('wcAddMistake').onclick = () => {
       const w = $('wcTerm').textContent;
