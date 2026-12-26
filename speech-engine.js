@@ -831,32 +831,116 @@
     });
   }
 
-  // Call Tencent Cloud SOE (智聆口语评测) via user's Mainland-China SCF Function URL proxy
+  // Call Tencent Cloud SOE New-Age (智聆口语评测新版 WebSocket) via user's SCF signing proxy
+  // 1) Request short-lived signed wss://soe.cloud.tencent.com/soe/api/{appid} URL from SCF
+  // 2) Connect directly over WebSocket (rec_mode=1, voice_format=1 WAV), send full WAV + {"type":"end"}
+  // 3) Parse real phoneme-level & stress-level evaluation result!
   async function evaluateWithTencentSoe({ wavBlob, targetText, proxyUrl, accessCode = '', singleWord = false }) {
     const url = (proxyUrl || '').trim();
     if (!url) throw new Error('尚未配置腾讯云智聆（SOE）云函数地址');
-    const audioBase64 = await blobToBase64(wavBlob);
     const headers = { 'Content-Type': 'application/json' };
     if (accessCode && accessCode.trim()) headers['X-Access-Code'] = accessCode.trim();
 
-    const res = await fetch(url, {
+    const signRes = await fetch(url, {
       method: 'POST',
       headers,
       body: JSON.stringify({
         refText: targetText,
-        audioBase64,
         singleWord: Boolean(singleWord),
         accessCode: (accessCode || '').trim()
       })
     });
 
     let payload = null;
-    try { payload = await res.json(); } catch {}
-    if (!res.ok || !payload || !payload.ok) {
-      throw new Error((payload && payload.error) || `腾讯云评测代理返回 HTTP ${res.status}`);
+    try { payload = await signRes.json(); } catch {}
+    if (!signRes.ok || !payload || !payload.ok) {
+      throw new Error((payload && payload.error) || `腾讯云签名代理返回 HTTP ${signRes.status}`);
     }
 
-    return parseTencentSoeResponse(payload.soe || {}, targetText);
+    // Backwards-compatible: if proxy returned direct SOE JSON (legacy), parse it
+    if (payload.soe) {
+      return parseTencentSoeResponse(payload.soe, targetText);
+    }
+
+    if (!payload.wsUrl) {
+      throw new Error('云函数未返回有效的 WebSocket 签名地址，请确认云函数已更新为新版 index.py');
+    }
+
+    const wavBuffer = await wavBlob.arrayBuffer();
+    const soeResult = await runTencentSoeWebSocket(payload.wsUrl, wavBuffer);
+    return parseTencentSoeResponse(soeResult, targetText);
+  }
+
+  function runTencentSoeWebSocket(wsUrl, wavBuffer) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let latestResult = null;
+      const ws = new WebSocket(wsUrl);
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          try { ws.close(); } catch {}
+          reject(new Error('腾讯云口语评测响应超时（18秒），请重试。'));
+        }
+      }, 18000);
+
+      const finish = (err, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { ws.close(); } catch {}
+        if (err) reject(err);
+        else resolve(val);
+      };
+
+      ws.onopen = () => {
+        try {
+          // rec_mode=1 accepts entire 16kHz WAV in a single binary frame, then {"type":"end"}
+          ws.send(wavBuffer);
+          ws.send(JSON.stringify({ type: 'end' }));
+        } catch (err) {
+          finish(new Error('发送音频到腾讯云失败：' + (err.message || err)));
+        }
+      };
+
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data || '{}'));
+          if (msg.code !== undefined && msg.code !== 0) {
+            const detail = msg.message || `错误码 ${msg.code}`;
+            if (msg.code === 4002) {
+              finish(new Error(`腾讯云鉴权失败（4002）：${detail}。请确认已在「口语评测（新版）」购买资源包或开通后付费，并检查 SecretId/SecretKey。`));
+            } else if (msg.code === 4003 || /quota|欠费|余额|资源包|not open|未开通/i.test(detail)) {
+              finish(new Error(`腾讯云额度未开通或不足（${msg.code}）：${detail}。请在腾讯云「口语评测（新版）」购买资源包或开通后付费。`));
+            } else {
+              finish(new Error(`腾讯云评测返回错误（${msg.code}）：${detail}`));
+            }
+            return;
+          }
+          if (msg.result && typeof msg.result === 'object') {
+            latestResult = msg.result;
+          }
+          if (msg.final === 1) {
+            if (latestResult) {
+              finish(null, latestResult);
+            } else {
+              finish(new Error('腾讯云未返回有效发音评分，请靠近麦克风清晰朗读后重试。'));
+            }
+          }
+        } catch {}
+      };
+
+      ws.onerror = () => {
+        finish(new Error('连接腾讯云智聆（wss://soe.cloud.tencent.com）失败，请检查网络连接。'));
+      };
+
+      ws.onclose = () => {
+        if (!settled) {
+          if (latestResult) finish(null, latestResult);
+          else finish(new Error('腾讯云评测连接提前关闭，请确认已在「口语评测（新版）」开通后付费或购买资源包。'));
+        }
+      };
+    });
   }
 
   function parseTencentSoeResponse(soe, targetText) {

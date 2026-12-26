@@ -33,8 +33,8 @@
 
   const $ = (id) => document.getElementById(id);
 
-  // 默认共享腾讯云智聆（SOE）云函数 URL（部署 scf-backend/index.py 后填在此处，即可让全团契免配置直接使用！）
-  const DEFAULT_SOE_PROXY_URL = '';
+  // 默认共享腾讯云智聆（新版 SOE）签名云函数 URL — 全团契打开网址零配置直接用！
+  const DEFAULT_SOE_PROXY_URL = 'https://1580295163-i383vazvr3.ap-guangzhou.tencentscf.com';
 
   // ---------- Persistent State ----------
   const defaultState = {
