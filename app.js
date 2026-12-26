@@ -328,13 +328,20 @@
     $('btnAbMine').textContent = '▶ 听我的录音';
   }
 
-  // ---------- Studio Mandarin Chinese Coaching Audio + Offline Local TTS ----------
+  // ---------- Studio Mandarin Chinese Coaching Audio + China-Direct Human US Word Audio ----------
+  function sanitizeWordForAudio(raw) {
+    return String(raw || '')
+      .replace(/[’‘`]/g, "'")
+      .replace(/^[^A-Za-z]+|[^A-Za-z']+$/g, '')
+      .trim();
+  }
+
   function ensureCoachAudioLoaded() {
-    if (window.COACH_AUDIO) return Promise.resolve(window.COACH_AUDIO);
+    if (window.COACH_AUDIO && window.COACH_AUDIO.demo_cue) return Promise.resolve(window.COACH_AUDIO);
     if (coachAudioLoader) return coachAudioLoader;
     coachAudioLoader = new Promise((resolve, reject) => {
       const s = document.createElement('script');
-      s.src = './coach-audio.js?v=8';
+      s.src = './coach-audio.js?v=9';
       s.async = true;
       s.onload = () => resolve(window.COACH_AUDIO || {});
       s.onerror = () => {
@@ -370,18 +377,28 @@
     }
   }
 
-  function speakEnglish(text, rate = 0.88, onDone) {
+  function speakEnglishViaSynth(text, rate = 0.88, onDone) {
     if (!text) return false;
     try {
       const synth = window.speechSynthesis;
       if (!synth) return false;
       synth.cancel();
+      try { synth.resume(); } catch {}
       const u = new SpeechSynthesisUtterance(text);
       u.lang = 'en-US';
       u.rate = rate;
       const v = pickVoice('en');
       if (v) u.voice = v;
-      if (onDone) u.onend = onDone;
+      window._gvActiveUtt = u; // prevent Chromium GC bug before onend fires
+      let done = false;
+      const fin = () => {
+        if (done) return;
+        done = true;
+        if (window._gvActiveUtt === u) window._gvActiveUtt = null;
+        if (onDone) onDone();
+      };
+      u.onend = fin;
+      u.onerror = fin;
       synth.speak(u);
       return true;
     } catch {
@@ -389,53 +406,159 @@
     }
   }
 
-  function playBase64Mp3(b64, myToken) {
-    return new Promise((resolve) => {
-      if (myToken !== playToken || !b64) { resolve(); return; }
+  // For single English words, play studio human US pronunciation via China-direct Youdao CDN
+  // with instant automatic fallback to local speechSynthesis if offline or multi-word clause.
+  function speakEnglish(text, rate = 0.88, onDone) {
+    if (!text) return false;
+    const trimmed = String(text).trim();
+    const single = !/\s/.test(trimmed) ? sanitizeWordForAudio(trimmed) : '';
+    if (single) {
+      stopAllAudio();
+      const myToken = playToken;
       if (!coachAudioEl) {
         coachAudioEl = new Audio();
         coachAudioEl.preload = 'auto';
       }
       const a = coachAudioEl;
-      let finished = false;
-      const done = () => {
-        if (finished) return;
-        finished = true;
-        if (coachAudioResolve === done) coachAudioResolve = null;
-        a.onended = a.onerror = null;
-        resolve();
+      const safeRate = Math.max(0.65, Math.min(1.2, rate || 0.92));
+      const url = `https://dict.youdao.com/dictvoice?type=2&audio=${encodeURIComponent(single)}`;
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled && myToken === playToken) {
+          settled = true;
+          a.pause();
+          a.onended = a.onerror = a.onplaying = null;
+          speakEnglishViaSynth(single, safeRate, onDone);
+        }
+      }, 3200);
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        a.onended = a.onerror = a.onplaying = null;
+        if (!ok && myToken === playToken) {
+          speakEnglishViaSynth(single, safeRate, onDone);
+        } else if (onDone && myToken === playToken) {
+          onDone();
+        }
       };
-      coachAudioResolve = done;
-      a.onended = done;
-      a.onerror = done;
-      a.src = 'data:audio/mpeg;base64,' + b64;
+      a.onended = () => finish(true);
+      a.onerror = () => finish(false);
+      a.onplaying = () => {
+        clearTimeout(timer);
+        a.preservesPitch = true;
+        a.playbackRate = safeRate;
+      };
+      a.src = url;
+      a.preservesPitch = true;
+      a.defaultPlaybackRate = safeRate;
+      a.playbackRate = safeRate;
       const p = a.play();
-      if (p && p.catch) p.catch(done);
+      if (p && p.catch) p.catch(() => finish(false));
+      return true;
+    }
+    return speakEnglishViaSynth(trimmed, rate, onDone);
+  }
+
+  function waitCoachMs(ms, myToken) {
+    return new Promise((resolve) => {
+      if (myToken !== playToken) { resolve(); return; }
+      clearTimeout(coachSpeakTimer);
+      coachSpeakTimer = setTimeout(resolve, ms);
     });
   }
 
-  function speakEnglishPromise(word, rate, myToken) {
+  function playSrcOnCoach(src, rate, myToken, loadTimeoutMs = 4500) {
+    return new Promise((resolve) => {
+      if (myToken !== playToken || !src) { resolve(false); return; }
+      if (!coachAudioEl) {
+        coachAudioEl = new Audio();
+        coachAudioEl.preload = 'auto';
+      }
+      const a = coachAudioEl;
+      const safeRate = Math.max(0.65, Math.min(1.2, rate || 1));
+      let finished = false;
+      let started = false;
+      const timer = loadTimeoutMs > 0 ? setTimeout(() => {
+        if (!started && !finished) {
+          try { a.pause(); } catch {}
+          done(false);
+        }
+      }, loadTimeoutMs) : null;
+      const done = (ok = true) => {
+        if (finished) return;
+        finished = true;
+        if (timer) clearTimeout(timer);
+        if (coachAudioResolve === abortDone) coachAudioResolve = null;
+        a.onended = a.onerror = a.onplaying = null;
+        resolve(ok);
+      };
+      const abortDone = () => done(false);
+      coachAudioResolve = abortDone;
+      a.onplaying = () => {
+        started = true;
+        if (timer) clearTimeout(timer);
+        a.preservesPitch = true;
+        a.playbackRate = safeRate;
+      };
+      a.onended = () => done(true);
+      a.onerror = () => done(false);
+      a.src = src;
+      a.preservesPitch = true;
+      a.defaultPlaybackRate = safeRate;
+      a.playbackRate = safeRate;
+      const p = a.play();
+      if (p && p.catch) p.catch(() => done(false));
+    });
+  }
+
+  function playBase64Mp3(b64, myToken) {
+    if (!b64) return Promise.resolve(false);
+    return playSrcOnCoach('data:audio/mpeg;base64,' + b64, 1.0, myToken, 0);
+  }
+
+  function speakEnglishSynthPromise(word, rate, myToken) {
     return new Promise((resolve) => {
       if (myToken !== playToken || !word || !window.speechSynthesis) { resolve(); return; }
       try {
+        const synth = window.speechSynthesis;
+        synth.cancel();
+        try { synth.resume(); } catch {}
         const u = new SpeechSynthesisUtterance(word);
         u.lang = 'en-US';
         u.rate = rate;
         const v = pickVoice('en');
         if (v) u.voice = v;
+        window._gvActiveUtt = u;
         let done = false;
-        const fin = () => { if (!done) { done = true; resolve(); } };
+        const fin = () => {
+          if (done) return;
+          done = true;
+          if (window._gvActiveUtt === u) window._gvActiveUtt = null;
+          resolve();
+        };
         u.onend = fin;
         u.onerror = fin;
-        setTimeout(fin, 2200);
-        window.speechSynthesis.speak(u);
+        setTimeout(fin, 4200);
+        synth.speak(u);
       } catch { resolve(); }
     });
   }
 
+  async function playEnglishWordDemo(rawWord, rate, myToken) {
+    const word = sanitizeWordForAudio(rawWord);
+    if (!word || myToken !== playToken) return;
+    const url = `https://dict.youdao.com/dictvoice?type=2&audio=${encodeURIComponent(word)}`;
+    const played = await playSrcOnCoach(url, rate, myToken, 3800);
+    if (!played && myToken === playToken) {
+      await speakEnglishSynthPromise(word, rate, myToken);
+    }
+  }
+
   // Zero-basis Chinese Voice Coach:
-  // Plays built-in studio Mandarin teacher audio (zh-CN-XiaoxiaoNeural) so it ALWAYS speaks clear Chinese
-  // even on Windows PCs / phones that have NO Chinese OS TTS voice installed!
+  // 1) Plays built-in studio Mandarin teacher audio (zh-CN-XiaoxiaoNeural) — works on EVERY device even with zero Chinese OS voices
+  // 2) Announces "请听这个词的标准发音："
+  // 3) Plays studio human American English word pronunciation (China-direct Youdao CDN on the same unlocked <audio>, offline synth fallback)
   async function speakCoachSequence(items, triggerBtn, idleLabel) {
     const wasSame = activeCoachBtn && activeCoachBtn === triggerBtn;
     stopAllAudio();
@@ -445,7 +568,7 @@
     if (triggerBtn) {
       triggerBtn.dataset.idleLabel = idleLabel || triggerBtn.textContent;
       triggerBtn.classList.add('speaking');
-      triggerBtn.textContent = window.COACH_AUDIO ? '■ 停止' : '⏳ 加载语音…';
+      triggerBtn.textContent = (window.COACH_AUDIO && window.COACH_AUDIO.demo_cue) ? '■ 停止' : '⏳ 加载语音…';
       activeCoachBtn = triggerBtn;
     }
 
@@ -458,7 +581,7 @@
       }
     };
 
-    let clips = window.COACH_AUDIO || null;
+    let clips = (window.COACH_AUDIO && window.COACH_AUDIO.demo_cue) ? window.COACH_AUDIO : null;
     if (!clips) {
       // Unlock single reusable audio element synchronously inside click gesture for iOS Safari
       if (!coachAudioEl) {
@@ -480,25 +603,41 @@
 
     if (triggerBtn) triggerBtn.textContent = '■ 停止';
 
-    // Prefer studio Mandarin audio clips (100% reliable on ALL devices!).
-    // If local OS also has an offline Chinese voice AND user wants exact text fallback when clips fail, fall back cleanly.
     if (clips && Object.keys(clips).length) {
       const seenClips = new Set();
       for (let i = 0; i < items.length; i++) {
         if (myToken !== playToken) return;
         const it = items[i];
-        const clipKey = Speech.matchCoachClipKey(it.tip || '', it.word || '', it.evalWord || null);
-        // When reading multiple tips, skip duplicate identical generic clip unless it's a different word
-        if (items.length > 1 && seenClips.has(clipKey) && !it.word) continue;
+        const demoWord = sanitizeWordForAudio(it.word || (it.evalWord && (it.evalWord.clean || it.evalWord.word)) || '');
+        const clipKey = Speech.matchCoachClipKey(it.tip || '', demoWord, it.evalWord || null);
+        if (items.length > 1 && seenClips.has(clipKey) && !demoWord) continue;
         seenClips.add(clipKey);
 
         const b64 = clips[clipKey] || clips.general_tip;
         // 1) Play crystal-clear Mandarin Chinese mouth/tongue coaching FIRST!
         await playBase64Mp3(b64, myToken);
         if (myToken !== playToken) return;
-        // 2) Then gently demonstrate the English word once at slow speed so the learner hears the target sound!
-        if (it.word && /[A-Za-z]/.test(it.word)) {
-          await speakEnglishPromise(it.word, 0.76, myToken);
+
+        // 2) Always demonstrate the English word clearly via China-direct human US MP3 on the same <audio> element!
+        if (demoWord) {
+          await waitCoachMs(200, myToken);
+          if (myToken !== playToken) return;
+          if (clips.demo_cue) {
+            await playBase64Mp3(clips.demo_cue, myToken);
+            if (myToken !== playToken) return;
+            await waitCoachMs(160, myToken);
+            if (myToken !== playToken) return;
+          }
+          await playEnglishWordDemo(demoWord, 0.94, myToken);
+          if (myToken !== playToken) return;
+          // In single-word coaching, repeat a second time at 0.76x slow speed for zero-basis learners to imitate!
+          if (items.length === 1) {
+            await waitCoachMs(360, myToken);
+            if (myToken !== playToken) return;
+            await playEnglishWordDemo(demoWord, 0.76, myToken);
+          } else {
+            await waitCoachMs(320, myToken);
+          }
         }
       }
       cleanup();
@@ -513,6 +652,7 @@
       u.lang = 'zh-CN';
       u.rate = 0.95;
       u.voice = zhVoice;
+      window._gvActiveUtt = u;
       u.onend = cleanup;
       u.onerror = cleanup;
       window.speechSynthesis.speak(u);
@@ -1513,7 +1653,7 @@
     if (warningMsg) {
       fb.hidden = false;
       const peakPct = acoustic ? Math.round((acoustic.peakMax || 0) * 100) : 0;
-      fb.innerHTML = `<strong>诊断信息（v8 · 峰值音量 ${peakPct}%）：</strong>${warningMsg}<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap"><button class="mini-btn" style="background:var(--brand);color:#fff;border-color:var(--brand)" id="btnOpenSettingsFromFb">⚙ 接入腾讯云智聆 SOE / 切换引擎</button></div>`;
+      fb.innerHTML = `<strong>诊断信息（v9 · 峰值音量 ${peakPct}%）：</strong>${warningMsg}<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap"><button class="mini-btn" style="background:var(--brand);color:#fff;border-color:var(--brand)" id="btnOpenSettingsFromFb">⚙ 接入腾讯云智聆 SOE / 切换引擎</button></div>`;
       const jump = $('btnOpenSettingsFromFb');
       if (jump) jump.onclick = openSettingsDialog;
     } else {
@@ -1587,9 +1727,11 @@
     speakAllBtn.hidden = !res.feedback.length;
     speakAllBtn.onclick = () => {
       const seq = res.feedback.map((item) => ({
-        word: item.clean ? item.word : '',
+        word: item.clean || (/[A-Za-z]/.test(item.word || '') ? item.word : ''),
         tip: item.text,
-        evalWord: item.clean ? res.wordResults.find((w) => w.clean === item.clean) : null
+        evalWord: item.clean
+          ? (res.wordResults.find((w) => w.clean === item.clean && w.status !== 'ok') || res.wordResults.find((w) => w.clean === item.clean))
+          : null
       }));
       speakCoachSequence(seq, speakAllBtn, '🔊 朗读全部建议');
     };
@@ -1601,7 +1743,9 @@
       const li = document.createElement('li');
       const body = document.createElement('div');
       body.className = 'coach-item-body';
-      const matchWord = item.clean ? res.wordResults.find((w) => w.clean === item.clean) : null;
+      const matchWord = item.clean
+        ? (res.wordResults.find((w) => w.clean === item.clean && w.status !== 'ok') || res.wordResults.find((w) => w.clean === item.clean))
+        : null;
       if (item.clean) {
         const badge = document.createElement('span');
         badge.className = item.level === 'err' ? 'bad-word' : 'warn-word';
@@ -1617,9 +1761,10 @@
       spBtn.type = 'button';
       spBtn.className = 'speak-tip-btn';
       spBtn.textContent = '🔊 听中文指导';
-      spBtn.title = '用普通话真人女声朗读这条发音指导';
+      spBtn.title = '先听普通话发音嘴型指导，再听两遍标准美式英文示范';
       spBtn.onclick = () => {
-        speakCoachSequence([{ word: item.clean ? item.word : '', tip: item.text, evalWord: matchWord }], spBtn, '🔊 听中文指导');
+        const demoW = item.clean || (/[A-Za-z]/.test(item.word || '') ? item.word : '');
+        speakCoachSequence([{ word: demoW, tip: item.text, evalWord: matchWord }], spBtn, '🔊 听中文指导');
       };
       li.appendChild(spBtn);
       list.appendChild(li);
