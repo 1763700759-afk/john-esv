@@ -1,12 +1,12 @@
-const CACHE = 'gracevoice-esv-v9';
+const CACHE = 'gracevoice-esv-v10';
 const ASSETS = [
   './',
   './index.html',
-  './styles.css?v=9',
-  './speech-engine.js?v=9',
-  './app.js?v=9',
-  './john-verses.js?v=9',
-  './john-lexicon.js?v=9',
+  './styles.css?v=10',
+  './speech-engine.js?v=10',
+  './app.js?v=10',
+  './john-verses.js?v=10',
+  './john-lexicon.js?v=10',
   './app.webmanifest',
   './icon-180.png',
   './icon-192.png',
@@ -29,16 +29,28 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+function fetchWithTimeout(request, ms, init = {}) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timeout')), ms);
+    fetch(request, init).then(
+      (res) => { clearTimeout(timer); resolve(res); },
+      (err) => { clearTimeout(timer); reject(err); }
+    );
+  });
+}
+
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
   if (url.origin !== location.origin) return;
-  // Never intercept or double-cache large WASM / ONNX AI model files (handled by Transformers.js Cache API)
-  if (url.pathname.includes('/lib/') || url.pathname.includes('/models/')) return;
+  // Never intercept media audio streams or large model files — let browser stream & HTTP-cache cleanly
+  if (url.pathname.includes('/coach-audio/') || url.pathname.includes('/lib/') || url.pathname.includes('/models/')) return;
+
+  // App shell & scripts: Network-First with 5s timeout fallback to cache so slow networks never stall!
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);
     try {
-      const res = await fetch(event.request, { cache: 'no-cache' });
+      const res = await fetchWithTimeout(event.request, 5000, { cache: 'no-cache' });
       if (res.ok && !res.redirected) {
         cache.put(event.request, res.clone()).catch(() => {});
       }

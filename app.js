@@ -84,8 +84,12 @@
   let coachSpeakTimer = null;
   let coachAudioEl = null;
   let coachAudioResolve = null;
-  let coachAudioLoader = null;
-  const SILENT_WAV = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+  const COACH_AUDIO_BASES = [
+    './coach-audio/',
+    'https://fastly.jsdelivr.net/gh/1763700759-afk/john-esv@main/coach-audio/',
+    'https://gcore.jsdelivr.net/gh/1763700759-afk/john-esv@main/coach-audio/'
+  ];
+  let preferredCoachBaseIdx = 0;
 
   // Recording / Recognition state
   let isRecording = false;
@@ -328,29 +332,12 @@
     $('btnAbMine').textContent = '▶ 听我的录音';
   }
 
-  // ---------- Studio Mandarin Chinese Coaching Audio + China-Direct Human US Word Audio ----------
+  // ---------- Studio Mandarin Chinese Coaching Audio (per-clip streaming MP3 + multi-mirror fallback) ----------
   function sanitizeWordForAudio(raw) {
     return String(raw || '')
       .replace(/[’‘`]/g, "'")
       .replace(/^[^A-Za-z]+|[^A-Za-z']+$/g, '')
       .trim();
-  }
-
-  function ensureCoachAudioLoaded() {
-    if (window.COACH_AUDIO && window.COACH_AUDIO.demo_cue) return Promise.resolve(window.COACH_AUDIO);
-    if (coachAudioLoader) return coachAudioLoader;
-    coachAudioLoader = new Promise((resolve, reject) => {
-      const s = document.createElement('script');
-      s.src = './coach-audio.js?v=9';
-      s.async = true;
-      s.onload = () => resolve(window.COACH_AUDIO || {});
-      s.onerror = () => {
-        coachAudioLoader = null;
-        reject(new Error('中文语音包加载失败'));
-      };
-      document.head.appendChild(s);
-    });
-    return coachAudioLoader;
   }
 
   function pickVoice(langPrefix) {
@@ -468,7 +455,7 @@
     });
   }
 
-  function playSrcOnCoach(src, rate, myToken, loadTimeoutMs = 4500) {
+  function playSrcOnCoach(src, rate, myToken, loadTimeoutMs = 4800, onStarted = null) {
     return new Promise((resolve) => {
       if (myToken !== playToken || !src) { resolve(false); return; }
       if (!coachAudioEl) {
@@ -500,6 +487,9 @@
         if (timer) clearTimeout(timer);
         a.preservesPitch = true;
         a.playbackRate = safeRate;
+        if (onStarted) {
+          try { onStarted(); } catch {}
+        }
       };
       a.onended = () => done(true);
       a.onerror = () => done(false);
@@ -512,9 +502,57 @@
     });
   }
 
-  function playBase64Mp3(b64, myToken) {
-    if (!b64) return Promise.resolve(false);
-    return playSrcOnCoach('data:audio/mpeg;base64,' + b64, 1.0, myToken, 0);
+  // Stream a single tiny MP3 clip (15-66 KB) directly — no 2MB JS bundle wait!
+  // Automatically tries local/GitHub Pages first, then Fastly/Gcore jsDelivr China mirrors if slow.
+  async function playCoachClip(clipKey, myToken, onStarted = null) {
+    const key = clipKey || 'general_tip';
+    const order = [preferredCoachBaseIdx];
+    for (let i = 0; i < COACH_AUDIO_BASES.length; i++) {
+      if (i !== preferredCoachBaseIdx) order.push(i);
+    }
+    for (const idx of order) {
+      if (myToken !== playToken) return false;
+      const base = COACH_AUDIO_BASES[idx];
+      const url = base.startsWith('./')
+        ? `${base}${key}.mp3?v=10`
+        : `${base}${key}.mp3`;
+      const ok = await playSrcOnCoach(url, 1.0, myToken, 4800, () => {
+        preferredCoachBaseIdx = idx;
+        if (onStarted) onStarted();
+      });
+      if (myToken !== playToken) return false;
+      if (ok) return true;
+    }
+    return false;
+  }
+
+  function speakZhSynthPromise(text, myToken) {
+    return new Promise((resolve) => {
+      if (myToken !== playToken || !text || !window.speechSynthesis) { resolve(false); return; }
+      const zhVoice = pickVoice('zh');
+      if (!zhVoice) { resolve(false); return; }
+      try {
+        const synth = window.speechSynthesis;
+        synth.cancel();
+        try { synth.resume(); } catch {}
+        const u = new SpeechSynthesisUtterance(text);
+        u.lang = 'zh-CN';
+        u.rate = 0.95;
+        u.voice = zhVoice;
+        window._gvActiveUtt = u;
+        let done = false;
+        const fin = (ok) => {
+          if (done) return;
+          done = true;
+          if (window._gvActiveUtt === u) window._gvActiveUtt = null;
+          resolve(ok);
+        };
+        u.onend = () => fin(true);
+        u.onerror = () => fin(false);
+        setTimeout(() => fin(false), 12000);
+        synth.speak(u);
+      } catch { resolve(false); }
+    });
   }
 
   function speakEnglishSynthPromise(word, rate, myToken) {
@@ -555,20 +593,25 @@
     }
   }
 
-  // Zero-basis Chinese Voice Coach:
-  // 1) Plays built-in studio Mandarin teacher audio (zh-CN-XiaoxiaoNeural) — works on EVERY device even with zero Chinese OS voices
+  // Zero-basis Chinese Voice Coach (v10):
+  // 1) Streams a tiny 15-66 KB studio Mandarin MP3 clip immediately on click (sync gesture-safe for iOS/Chrome, cache-first in SW, 3-mirror fallback)
   // 2) Announces "请听这个词的标准发音："
-  // 3) Plays studio human American English word pronunciation (China-direct Youdao CDN on the same unlocked <audio>, offline synth fallback)
+  // 3) Plays studio human American English word pronunciation (China-direct Youdao CDN on same <audio>, offline synth fallback)
   async function speakCoachSequence(items, triggerBtn, idleLabel) {
     const wasSame = activeCoachBtn && activeCoachBtn === triggerBtn;
     stopAllAudio();
     if (wasSame) return;
 
     const myToken = playToken;
+    const markPlaying = () => {
+      if (myToken === playToken && activeCoachBtn === triggerBtn && triggerBtn) {
+        triggerBtn.textContent = '■ 停止';
+      }
+    };
     if (triggerBtn) {
       triggerBtn.dataset.idleLabel = idleLabel || triggerBtn.textContent;
       triggerBtn.classList.add('speaking');
-      triggerBtn.textContent = (window.COACH_AUDIO && window.COACH_AUDIO.demo_cue) ? '■ 停止' : '⏳ 加载语音…';
+      triggerBtn.textContent = '⏳ 连接语音…';
       activeCoachBtn = triggerBtn;
     }
 
@@ -581,30 +624,9 @@
       }
     };
 
-    let clips = (window.COACH_AUDIO && window.COACH_AUDIO.demo_cue) ? window.COACH_AUDIO : null;
-    if (!clips) {
-      // Unlock single reusable audio element synchronously inside click gesture for iOS Safari
-      if (!coachAudioEl) {
-        coachAudioEl = new Audio();
-        coachAudioEl.preload = 'auto';
-      }
-      try {
-        coachAudioEl.src = SILENT_WAV;
-        const u = coachAudioEl.play();
-        if (u && u.catch) u.catch(() => {});
-      } catch {}
-      try {
-        clips = await ensureCoachAudioLoaded();
-      } catch {
-        clips = null;
-      }
-      if (myToken !== playToken) return;
-    }
-
-    if (triggerBtn) triggerBtn.textContent = '■ 停止';
-
-    if (clips && Object.keys(clips).length) {
+    try {
       const seenClips = new Set();
+      let anyChinesePlayed = false;
       for (let i = 0; i < items.length; i++) {
         if (myToken !== playToken) return;
         const it = items[i];
@@ -613,51 +635,46 @@
         if (items.length > 1 && seenClips.has(clipKey) && !demoWord) continue;
         seenClips.add(clipKey);
 
-        const b64 = clips[clipKey] || clips.general_tip;
-        // 1) Play crystal-clear Mandarin Chinese mouth/tongue coaching FIRST!
-        await playBase64Mp3(b64, myToken);
+        // 1) Stream crystal-clear Mandarin Chinese mouth/tongue coaching MP3 directly!
+        let zhOk = await playCoachClip(clipKey, myToken, markPlaying);
         if (myToken !== playToken) return;
+        if (!zhOk) {
+          // Offline fallback: use local OS Chinese voice if the device has one installed
+          const zhText = Speech.toSpeakableChinese(it.tip || '', demoWord);
+          if (zhText) {
+            markPlaying();
+            zhOk = await speakZhSynthPromise(zhText, myToken);
+            if (myToken !== playToken) return;
+          }
+        }
+        if (zhOk) anyChinesePlayed = true;
 
         // 2) Always demonstrate the English word clearly via China-direct human US MP3 on the same <audio> element!
         if (demoWord) {
-          await waitCoachMs(200, myToken);
+          markPlaying();
+          await waitCoachMs(180, myToken);
           if (myToken !== playToken) return;
-          if (clips.demo_cue) {
-            await playBase64Mp3(clips.demo_cue, myToken);
+          if (zhOk) {
+            await playCoachClip('demo_cue', myToken);
             if (myToken !== playToken) return;
-            await waitCoachMs(160, myToken);
+            await waitCoachMs(140, myToken);
             if (myToken !== playToken) return;
           }
           await playEnglishWordDemo(demoWord, 0.94, myToken);
           if (myToken !== playToken) return;
-          // In single-word coaching, repeat a second time at 0.76x slow speed for zero-basis learners to imitate!
           if (items.length === 1) {
-            await waitCoachMs(360, myToken);
+            await waitCoachMs(350, myToken);
             if (myToken !== playToken) return;
             await playEnglishWordDemo(demoWord, 0.76, myToken);
           } else {
-            await waitCoachMs(320, myToken);
+            await waitCoachMs(300, myToken);
           }
         }
       }
-      cleanup();
-      return;
-    }
-
-    // Fallback if coach-audio.js failed to load: use local OS Chinese voice if available
-    const zhVoice = pickVoice('zh');
-    if (zhVoice && window.speechSynthesis) {
-      const allZh = items.map((it) => Speech.toSpeakableChinese(it.tip || '', it.word || '')).filter(Boolean).join('。');
-      const u = new SpeechSynthesisUtterance(allZh);
-      u.lang = 'zh-CN';
-      u.rate = 0.95;
-      u.voice = zhVoice;
-      window._gvActiveUtt = u;
-      u.onend = cleanup;
-      u.onerror = cleanup;
-      window.speechSynthesis.speak(u);
-    } else {
-      showToast('中文语音包加载受阻，请刷新后重试');
+      if (!anyChinesePlayed && myToken === playToken) {
+        showToast('中文语音网络较慢，已先为你播放英文发音，可稍后再试', 3200);
+      }
+    } finally {
       cleanup();
     }
   }
@@ -1653,7 +1670,7 @@
     if (warningMsg) {
       fb.hidden = false;
       const peakPct = acoustic ? Math.round((acoustic.peakMax || 0) * 100) : 0;
-      fb.innerHTML = `<strong>诊断信息（v9 · 峰值音量 ${peakPct}%）：</strong>${warningMsg}<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap"><button class="mini-btn" style="background:var(--brand);color:#fff;border-color:var(--brand)" id="btnOpenSettingsFromFb">⚙ 接入腾讯云智聆 SOE / 切换引擎</button></div>`;
+      fb.innerHTML = `<strong>诊断信息（v10 · 峰值音量 ${peakPct}%）：</strong>${warningMsg}<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap"><button class="mini-btn" style="background:var(--brand);color:#fff;border-color:var(--brand)" id="btnOpenSettingsFromFb">⚙ 接入腾讯云智聆 SOE / 切换引擎</button></div>`;
       const jump = $('btnOpenSettingsFromFb');
       if (jump) jump.onclick = openSettingsDialog;
     } else {
